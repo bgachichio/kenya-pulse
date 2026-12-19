@@ -24,7 +24,7 @@ time and reads it every time after:
 ```bash
 [ -s ~/.kenya-pulse-env ] || cat > ~/.kenya-pulse-env <<'ENV'
 # Everything a Kenya Pulse session needs. Sourced, never executed.
-V="bgkaranja@34.35.177.164"
+V="bgkaranja@35.216.144.49"
 K="-i $HOME/.ssh/gcp_pulse"
 SRC="$HOME/kenya-pulse-src"
 
