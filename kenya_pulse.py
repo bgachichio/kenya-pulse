@@ -99,7 +99,6 @@ def get(url, tries=3, timeout=30, plain=False):
 REGISTER = {
     "cbr":       ("Central Bank Rate",            "Policy",   "%",       0, "bi-monthly"),
     "kesonia":   ("KESONIA overnight",            "Policy",   "%",       0, "daily"),
-    "repo":      ("REPO rate",                    "Policy",   "%",       0, "weekly"),
     "discount":  ("Discount window",              "Policy",   "%",       0, "bi-monthly"),
     "tbill":     ("91-day Treasury bill",         "Policy",   "%",       0, "weekly"),
     "tbill182":  ("182-day Treasury bill",        "Policy",   "%",       0, "weekly"),
@@ -144,7 +143,7 @@ STALE_DAYS = {"daily": 5, "weekly": 12, "monthly": 45,
 
 PRECEDENCE = {
     "inflation": ["cbk", "manual"],
-    "cbr": ["cbk"], "kesonia": ["cbk"], "repo": ["cbk"], "discount": ["cbk"],
+    "cbr": ["cbk"], "kesonia": ["cbk"], "discount": ["cbk"],
     # CBK runs the auction, so CBK is asked first and Serrari is the second
     # opinion. Two independent sources is the point: when one goes quiet the
     # other keeps the rate moving, and the disagreement check sees the gap.
@@ -202,7 +201,7 @@ IMF_WORLD = {"world": "WEOWORLD", "ssa": "SSA", "us": "USA"}
 def src_cbk():
     """
     One request to the CBK homepage yields the whole Key Rates block plus the
-    official indicative currency rates. Ten policy and banking rates from a
+    official indicative currency rates. Eight policy and banking rates from a
     single fetch, which is why the Kenya Bankers Association is not in this
     list: KBRR already sits in this block.
 
@@ -215,10 +214,11 @@ def src_cbk():
     Rate" to "CBR", "Discount Window" to "SLF (Disc Window)", found
     19-12-2026 after 'cbr' and 'discount' sat silently carried forward) -
     one spelling per field is a label this page has already shown it will
-    change without notice. REPO disappeared from the block entirely on the
-    same date, with no replacement label found anywhere on the page: that one
-    genuinely has no live reading to match, not a drifted label, so it is left
-    unmatched rather than guessed at.
+    change without notice. REPO disappeared from the block entirely the same
+    day, with no replacement label found anywhere on the page; dropped from
+    REGISTER rather than left to carry forward with no fallback, the same
+    call made for debt service, reserves and import cover in September for
+    the identical reason.
     """
     out, dates = {}, {}
     try:
@@ -235,7 +235,6 @@ def src_cbk():
             "kesonia":   [r"KESONIA"],
             "discount":  [r"Discount Window", r"SLF\s*\(Disc(?:ount)?\s*Window\)"],
             "tbill":     [r"91-Day T-Bill"],
-            "repo":      [r"\bREPO\b"],
             "inflation": [r"Inflation Rate"],
             "lending":   [r"Lending Rate"],
             "savings":   [r"Savings Rate"],

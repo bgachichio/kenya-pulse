@@ -4,7 +4,7 @@ debt_gdp,69.9,2026-03-31,Treasury monthly: falls back to the IMF annual figure
 cab,-3.0,2026-06-30,CBK 12-month current account: falls back to IMF annual
 #,,,
 #,,,"EVERYTHING ELSE IS FETCHED. Leave it alone."
-#,,,"cbr kesonia repo discount tbill inflation lending savings deposit FX: CBK daily"
+#,,,"cbr kesonia discount tbill inflation lending savings deposit FX: CBK daily"
 #,,,"mmf_top mmf_avg: Serrari MMF table, daily"
 #,,,"infra: Serrari bond yields, daily. bond10: Serrari, then Trading Economics, daily"
 #,,,"tbill182 tbill364: Serrari auction results, weekly"

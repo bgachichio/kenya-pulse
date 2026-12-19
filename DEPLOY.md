@@ -460,7 +460,7 @@ Open `https://kenya-pulse-app.vercel.app`, pull to refresh twice.
 |---|---|
 | Header icons | Drawn sun and gear, not emoji |
 | Tap targets | Icon buttons and the settings switch all 44px |
-| Pulse | No core inflation, no private credit growth, no reserves, cover or debt service. 182-day, 364-day, discount window, NSE 25, EUR, GBP all present |
+| Pulse | No core inflation, no private credit growth, no reserves, cover, debt service or REPO rate. 182-day, 364-day, discount window, NSE 25, EUR, GBP all present |
 | Edge | Ten rungs, infra bonds ~11.77%, no OLD badges |
 | Chain | Five links: policy → overnight → 91-day → lending → GDP |
 | Trends | 24 bars, y-axis, both year labels |

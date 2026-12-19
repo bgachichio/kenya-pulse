@@ -4,7 +4,7 @@
 
 **A dipstick on the Kenyan economy, and a read on where money is being paid.**
 
-Thirty-one published indicators from free sources. Four layers of signal.
+Thirty published indicators from free sources. Four layers of signal.
 One JSON file. No database, no accounts, no paid feeds.
 
 `Python 3` · `React 19` · `Vite` · `PWA` · `MIT`

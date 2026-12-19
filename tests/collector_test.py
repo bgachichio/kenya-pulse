@@ -295,8 +295,9 @@ else:
        got.get("discount") == 9.25, str(got))
     ok("kesonia and the 91-day, whose labels did not change, still read",
        got.get("kesonia") == 8.7509 and got.get("tbill") == 8.7493, str(got))
-    ok("repo has genuinely left the page, not silently miscounted as present",
-       "repo" not in got, str(got))
+    ok("repo is gone from REGISTER, not just unmatched - dropped 19-12-2026 "
+       "once CBK stopped publishing any label for it at all",
+       "repo" not in kp.REGISTER and "repo" not in got, str(got))
     ok("sterling pound reads under its new, unabbreviated label",
        got.get("kes_gbp") == 166.13, str(got))
     ok("the new 'DD Mon YYYY' date is captured whole, not truncated at the space",
@@ -304,19 +305,23 @@ else:
     ok("a bare 'Mon YYYY' date, with no day, is captured whole too",
        got.get("_dates", {}).get("inflation") == "Nov 2026", str(got.get("_dates")))
 
+    # a fixture missing one field's label entirely, to prove the logging in
+    # src_cbk() itself still names a genuinely absent field - repo no longer
+    # exercises this, since it is not something the function looks for any more
+    NO_INFLATION = TODAY_RATES.replace(
+        "<p>Inflation Rate 7.63 % Nov 2026</p>", "")
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        parse_cbk(PAGE_HEAD + TODAY_RATES + TODAY_FX + "</body>")
-    ok("the one field with no label left anywhere is named in the log, not left to "
+        parse_cbk(PAGE_HEAD + NO_INFLATION + TODAY_FX + "</body>")
+    ok("a field with no label left anywhere is named in the log, not left to "
        "surface only as a staleness alert weeks later",
-       "no match for repo" in buf.getvalue(), buf.getvalue().strip())
+       "no match for inflation" in buf.getvalue(), buf.getvalue().strip())
 
     OLD_RATES = """
     <p>Central Bank Rate 8.75 % 11/08/2026</p>
     <p>KESONIA 8.75 % 11/08/2026</p>
     <p>91-Day T-Bill 8.77 % 11/08/2026</p>
     <p>Discount Window 9.25 % 11/08/2026</p>
-    <p>REPO 9.25 % 11/08/2026</p>
     <p>Inflation Rate 6.49 % 11/08/2026</p>
     <p>Lending Rate 14.38 % 11/08/2026</p>
     <p>Savings Rate 3.32 % 11/08/2026</p>
@@ -326,7 +331,7 @@ else:
     got_old = parse_cbk(PAGE_HEAD + OLD_RATES + OLD_FX + "</body>")
     ok("the old full labels and slash dates still read too, so a reversion would not break this",
        got_old.get("cbr") == 8.75 and got_old.get("discount") == 9.25
-       and got_old.get("repo") == 9.25 and got_old.get("kes_gbp") == 176.48
+       and got_old.get("kes_gbp") == 176.48
        and got_old.get("_dates", {}).get("cbr") == "11/08/2026", str(got_old))
 
     kp.get = _real_get
@@ -670,7 +675,7 @@ print("\n── THE SOURCE REPORT ACTUALLY RUNS")
 # command someone runs when a rate looks frozen; it has to work.
 kp.src_cbk = lambda: {"cbr": 8.75, "inflation": 6.49, "kes_usd": 129.34,
                       "tbill": 8.77, "lending": 14.38, "deposit": 6.84,
-                      "savings": 3.32, "kesonia": 8.75, "repo": 9.25,
+                      "savings": 3.32, "kesonia": 8.75,
                       "discount": 9.25, "kes_eur": 149.6, "kes_gbp": 175.11}
 kp.src_nse = lambda: {"nasi": 145.2, "nse20": 2400.0, "nse25": 4100.0,
                       "bank_idx": 190.0, "mktcap": 2600.0}

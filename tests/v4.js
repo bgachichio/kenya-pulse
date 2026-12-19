@@ -66,12 +66,12 @@ const SRC=fs.readFileSync(require('path').resolve(__dirname, '../app/src/App.jsx
 for(const id of ['cbr','kesonia','tbill','tbill182','tbill364','discount','inflation','lending',
   'deposit','savings','npl','kes_usd','kes_eur','kes_gbp','cab','gdp','pmi',
   'nasi','nse20','nse25','bank_idx','mktcap','debt','debt_gdp','fed_funds','us10y',
-  'ssa_gdp','world_gdp','repo','bond10']){
+  'ssa_gdp','world_gdp','bond10']){
   const i=SRC.indexOf(`{ id: "${id}",`);
   const seg=SRC.slice(i, i+2400);
   if(seg.includes('what:')&&seg.includes('why:'))covered++; else missing.push(id);
 }
-ok(`all 30 indicators have plain language`, covered===30, missing.join(','));
+ok(`all 29 indicators have plain language`, covered===29, missing.join(','));
 
 console.log('\n── DEEP LINKS');
 go(r,'Trends');

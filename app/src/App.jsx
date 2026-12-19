@@ -606,11 +606,6 @@ const SEED = {
       why: "The ceiling of the corridor. A bank paying this rate has run out of cheaper options.",
       hist: [9.25,9.25,9.25,9.25], note: "Held with the policy rate." },
 
-    { id: "repo", label: "REPO rate", group: "Policy", unit: "%", dir: 0,
-      value: 9.25, prior: 9.25, priorLabel: "unchanged", asOf: "15 Oct 2025", src: "CBK",
-      hist: [9.25,9.25,9.25,9.25], what: "The rate at which the Central Bank lends to banks against collateral.",
-      why: "It caps how expensive overnight money can get. Think of it as the ceiling of a corridor with the policy rate in the middle.",
-      note: "The ceiling of the corridor." },
     { id: "bond10", label: "10-year bond", group: "Policy", unit: "%", dir: 0,
       value: 13.45, prior: 13.6, priorLabel: "last month", asOf: "Aug 2026", src: "Typed",
       hist: [14.2,14,13.85,13.7,13.6,13.45],
@@ -855,7 +850,7 @@ const SEED = {
 };
 
 const SOURCES = [
-  { name: "Central Bank of Kenya", covers: "CBR, KESONIA, REPO, 91-day, inflation, lending, deposit, savings, official FX - ten rates in one request", key: false },
+  { name: "Central Bank of Kenya", covers: "CBR, KESONIA, discount window, 91-day, inflation, lending, deposit, savings, official FX - eight rates in one request", key: false },
   { name: "Nairobi Securities Exchange", covers: "NASI, NSE 20 and 25, banking index, market cap", key: false },
   { name: "FRED, St Louis Fed", covers: "US Fed funds and the 10-year", key: false },
   { name: "IMF DataMapper", covers: "Kenya, world, Sub-Saharan Africa and US, with forecasts to 2031", key: false },
