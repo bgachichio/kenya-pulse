@@ -81,13 +81,15 @@ and rollback.
 
 **Two sources for every Treasury bill.** CBK runs the auction, so
 `src_cbk_bills` reads the *Treasury Bills on Offer* panel on
-[its bills page](https://www.centralbank.go.ke/bills-bonds/treasury-bills/)
-first (a text panel, not one of the page's eight tables, none of which holds
-the current rates); Serrari is the second opinion; a typed figure is the last resort. Each
-rate carries the date of the auction it came from, so `--sources` can say a
-figure is stale *at the publisher* rather than merely present. That distinction
-exists because Serrari once served a 16 July auction into September without
-anything noticing.
+[its dedicated offer page](https://centralbank.go.ke/treasury-bills-on-offer/)
+first (a text panel, not one of the eight tables on CBK's older bills-bonds
+page, none of which holds the current rates, and not that older page's own
+URL, which CBK split this panel off of in December); Serrari is the second
+opinion; a typed figure is the last resort. Each rate carries the date of the
+auction it came from, so `--sources` can say a figure is stale *at the
+publisher* rather than merely present. That distinction exists because
+Serrari once served a 16 July auction into September without anything
+noticing.
 
 ## The app: `app/`
 
@@ -99,7 +101,7 @@ A single-file React PWA (`app/src/App.jsx`).
 - **Edge**: an executive briefing (narrative call plus a five-line snapshot,
   one tap to copy), then the ladder, what's building, the transmission chain,
   and the breaks.
-- **Trends**: 24 years of World Bank annual data, ten series, decade averages.
+- **Trends**: 24 years of World Bank annual data, nine series, decade averages.
 - **Outlook**: IMF projections to 2031, actuals separated from forecast.
 - **Data**: sync controls, sources, disagreements, every reading in a table.
 - **Share**: indicators, breaks and trends deep-link (`#pulse/cbr`,
@@ -190,8 +192,8 @@ npx vercel --prod
 
 ## Tests
 
-Eighteen suites, 721 assertions. Most run against the component mounted under
-Node with no browser at all; the push work is checked three ways, because a
+Nineteen suites, over 800 assertions. Most run against the component mounted under
+Node with no browser at all; the push work is checked four ways, because a
 notification that fails silently is worse than none, and the design tokens are
 read back out of a real browser rather than trusted.
 See [`tests/README.md`](tests/README.md).
@@ -204,6 +206,7 @@ node push_browser.mjs                     # real Chromium, real push delivery
 node visual-check.mjs                     # computed styles, light, dark, xlarge
 node touch-check.mjs                      # a real finger, a real mouse, a keyboard
 ../.venv-push/bin/python push_test.py     # the server, timezones and all
+../.venv-push/bin/python -m unittest test_push_server  # its routes, direct
 python3 collector_test.py                 # the collector, no network needed
 ```
 

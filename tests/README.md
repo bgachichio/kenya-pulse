@@ -1,6 +1,6 @@
 # Tests
 
-Eighteen suites, 721 assertions. All of them exit on their own; a
+Nineteen suites, over 800 assertions. All of them exit on their own; a
 non-zero exit code means a failure.
 
 ```bash
@@ -29,6 +29,11 @@ python3 -m venv ../.venv-push
 ../.venv-push/bin/pip install -r ../requirements-push.txt -r requirements-test.txt
 ../.venv-push/bin/python push_test.py
 
+# the push API's FastAPI routes, run directly: this is what CI runs after
+# installing the pinned requirements, so a dependency bump that breaks a
+# route fails before it ships
+../.venv-push/bin/python -m unittest test_push_server
+
 # the collector's own arithmetic, no network and no dependencies
 python3 collector_test.py
 ```
@@ -53,6 +58,7 @@ python3 collector_test.py
 | collector_test | The collector with no network: level-collapsing, scoring, CBK's Treasury bill table parsed in each layout it is published in, that a daily fast pass leaves the annual series intact, the 182-day bill's staleness rules, `--sources` run end to end against a broken scraper and a stale one, the cron and session blocks from `DEPLOY.md` executed against stand-ins, leading indicators reading their own streak and direction from a distinct-level history, and the Telegram alert - trend arrows, the off-range reasoning and percentile range, the outlook link and the leading signal each named with their own lag, HTML escaping on hand-typed sheet input, and the fallback to plain text when Telegram rejects the markup |
 | visual-check | The built app in real Chromium: role tokens resolve, Courier Prime on the display sizes and Inter on the UI, the 20px card shape, dark surfaces, the text-size toggle actually moving `rem`, the manifest's two splash colours read back against the live tokens, and the two font preload tags pointing at real, current-build files |
 | push_test | The server: due times across timezones and days, one send per day, the SSRF allowlist, dead-device pruning, real VAPID signing |
+| test_push_server | The push API's FastAPI routes exercised directly against a throwaway store with no real keys - what CI runs after installing the pinned requirements, so a dependency bump that breaks a route fails before it ships |
 
 The app keeps a 30-second clock interval. Each Node suite unrefs it in its
 preamble so a finished run exits instead of idling on a live timer.
