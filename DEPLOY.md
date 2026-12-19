@@ -551,16 +551,22 @@ no ambiguity about which version you are shipping.
 Keep the checkout somewhere that survives a reboot (`/tmp` is cleared), and a
 missing clone makes every `scp` below fail silently enough to be confusing.
 
+`~/kenya-pulse` on the VM belongs to `kpulse` (A1), not `bgkaranja`, so - same
+as the collector - this is a copy into `/tmp`, then an `install` into place:
+
 ```bash
 SRC=~/kenya-pulse-src
 [ -d $SRC ] && git -C $SRC pull -q || git clone --depth 1 https://github.com/bgachichio/kenya-pulse $SRC
 
-scp $K $SRC/push_server.py $SRC/requirements-push.txt $V:~/kenya-pulse/
-ssh $K $V "ls -l ~/kenya-pulse/push_server.py"
+scp $K $SRC/push_server.py $SRC/requirements-push.txt $V:/tmp/
+ssh $K $V "sudo install -o kpulse -g kpulse -m 644 /tmp/push_server.py /tmp/requirements-push.txt ~/kenya-pulse/ && \
+           rm -f /tmp/push_server.py /tmp/requirements-push.txt && \
+           sudo wc -l ~/kenya-pulse/push_server.py"
 ```
 
-**You should see** the file listed on the VM. If `scp` says *No such file or
-directory*, the clone did not happen: nothing below will work.
+**You should see** the line count of what you just copied. A plain `scp`
+straight into `~/kenya-pulse/` fails with *Permission denied* - that is this,
+not a broken clone.
 
 Debian 12 refuses system-wide `pip install` (PEP 668, "externally-managed
 environment"), so the service gets its own virtual environment. This keeps the
