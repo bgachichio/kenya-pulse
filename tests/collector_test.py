@@ -1285,5 +1285,23 @@ except RuntimeError as e:
        len(calls) == 2 and calls[0] == calls[1], calls)
     ok("the error names the exception that kept happening", "timed out" in str(e), str(e))
 
+print("\n── THE ATOMIC WRITE IS WORLD-READABLE WHERE IT MUST BE")
+import os
+import tempfile
+with tempfile.TemporaryDirectory() as d:
+    pub = os.path.join(d, "data.json")
+    kp._atomic_write_json(pub, {"a": 1})
+    mode = os.stat(pub).st_mode & 0o777
+    ok("data.json (default mode) is world-readable, or Caddy 403s every request",
+       mode == 0o644, oct(mode))
+    import json as _json
+    ok("and the content survived the chmod", _json.load(open(pub)) == {"a": 1})
+
+    priv = os.path.join(d, "state.json")
+    kp._atomic_write_json(priv, {"b": 2}, mode=0o600)
+    mode = os.stat(priv).st_mode & 0o777
+    ok("state.json (explicit mode=0o600) stays owner-only",
+       mode == 0o600, oct(mode))
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

@@ -73,18 +73,25 @@ def log(*a):
     print(f"[{datetime.now().strftime('%H:%M:%S')}]", *a, flush=True)
 
 
-def _atomic_write_json(path, obj, **kw) -> None:
+def _atomic_write_json(path, obj, mode=0o644, **kw) -> None:
     """data.json is served live by the same box that writes it. open(path,"w")
     truncates before a single byte lands, so a GET mid-write can read a
     partial or empty file. Write beside it and rename, which POSIX makes a
     single atomic step: a reader always sees either the old file or the
-    new one, never a page half of each."""
+    new one, never a page half of each.
+
+    mkstemp() creates its file at 0600, owner-only - fine for STATE, which
+    is never served, but data.json and spine.json are read by Caddy running
+    as a different user, so they need an explicit chmod back to world-
+    readable or the live site 403s on every request (found 2026-12-19, this
+    exact helper's first day in production)."""
     import tempfile
     d = os.path.dirname(path) or "."
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-", suffix=".json")
     try:
         with os.fdopen(fd, "w") as fh:
             json.dump(obj, fh, **kw)
+        os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -2471,7 +2478,7 @@ def main():
     _atomic_write_json(OUT, payload, separators=(",", ":"))
     if spine:
         _atomic_write_json(SPINE, spine, separators=(",", ":"))
-    _atomic_write_json(STATE, state)
+    _atomic_write_json(STATE, state, mode=0o600)
     with open(LOG, "a") as f:
         f.write(json.dumps({"asOf": asof, "run": "fast" if FAST else "full",
                             "values": {k: round(v, 4) for k, v in values.items()},
