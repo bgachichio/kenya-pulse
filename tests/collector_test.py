@@ -169,10 +169,55 @@ else:
        "Treasury Bills on Offer" in buf.getvalue(), buf.getvalue().strip())
 
     ok("a panel with no rates in it yields nothing",
-       parse("<h2>Treasury Bills on Offer</h2><p>Auction postponed</p>") == {})
+       parse("<h2>Treasury Bills on Offer</h2><h4>91-DAY</h4>"
+             "<p>Issue Number: 2698/091</p><p>Auction postponed</p>") == {})
     ok("a panel with rates but no date yields nothing, since age cannot be judged",
        parse("<h2>Treasury Bills on Offer</h2><h4>91-DAY</h4>"
+             "<p>Issue Number: 2698/091</p>"
              "<p>Previous Average Interest Rate: 8.77%</p>") == {})
+
+    # Real structure, found 19-12-2026: CBK moved this panel off its old
+    # bills-bonds/treasury-bills/ page onto its own URL, whose <title> repeats
+    # "Treasury Bills on Offer" ahead of a cookie-consent banner, both sitting
+    # before the real panel. The old anchor took its first match and read the
+    # banner as "the panel"; the fix anchors on the tenor heading itself,
+    # which only the real data pairs with "Issue Number:".
+    REAL_PAGE = """
+    <title>Treasury Bills on Offer - Central Bank of Kenya</title>
+    <div class="cookie-banner">Treasury Bills on Offer
+    We use cookies on this website. The Central Bank of Kenya uses cookies
+    that are necessary for this website to work, and with your consent to
+    measure how the site is used.</div>
+    <nav>""" + " ".join(f"Menu item {n}" for n in range(300)) + """</nav>
+    <h1>Treasury Bills on Offer</h1>
+    """ + PANEL
+    # The real page's gap between that first occurrence and the actual panel
+    # ran to roughly 10,000 characters of nav and page chrome - comfortably
+    # past the old anchor's 1,600-character window. The padding above clears
+    # that window too, so a regression back to a first-match anchor fails
+    # this test the same way it failed on the real page.
+    assert len(REAL_PAGE.split("Treasury Bills on Offer", 1)[1]
+               .split("91-DAY", 1)[0]) > 1600, "fixture gap too short to prove the fix"
+    got = parse(REAL_PAGE + DECOYS)
+    ok("the title and cookie banner repeating the heading are not read as the panel",
+       {"tbill", "tbill182", "tbill364"} <= set(got)
+       and abs(got.get("tbill", 0) - 8.7692) < 1e-9, str(got))
+
+    # Caught by critic review before it shipped: an anchor hardcoded to
+    # 91-DAY specifically lost all three tenors the day 91-DAY genuinely was
+    # not on offer, rather than the two tenors that genuinely were.
+    NO_91 = """
+    <h2>Treasury Bills on Offer</h2>
+    <div><h4>182-DAY</h4><p>Issue Number: 2688/182</p>
+      <p>Auction Date: 24th December 2026</p><p>Value Dated: 28th December 2026</p>
+      <p>Previous Average Interest Rate: 8.8048%</p></div>
+    <div><h4>364-DAY</h4><p>Issue Number: 2644/364</p>
+      <p>Auction Date: 24th December 2026</p><p>Value Dated: 28th December 2026</p>
+      <p>Previous Average Interest Rate: 8.9987%</p></div>"""
+    got_no91 = parse(NO_91 + DECOYS)
+    ok("a week with no 91-day on offer still yields the 182-day and 364-day that are",
+       got_no91.get("tbill182") == 8.8048 and got_no91.get("tbill364") == 8.9987
+       and "tbill" not in got_no91, str(got_no91))
 
     stale_panel = PANEL.replace("2026", "2016")
     got = parse(stale_panel + DECOYS)
@@ -210,6 +255,88 @@ else:
     ok("nor nothing at all", kp._rate("0") is None and kp._rate("-") is None)
 
     kp.get = _real_get
+
+print("\n── READING CBK'S HOMEPAGE KEY RATES")
+# Real structure, found 19-12-2026: "Central Bank Rate" had become "CBR",
+# "Discount Window" had become "SLF (Disc Window)", "STG POUND" had become
+# "STERLING POUND", and the date format had moved from slashes to "11 Aug
+# 2026" / "Aug 2026" - none of it raised an error, each renamed field just
+# stopped updating and was carried forward until its own cadence alert fired,
+# weeks apart per field since each has a different threshold. REPO vanished
+# from the block with no replacement label at all. src_cbk() previously had
+# no test exercising its own regex logic, only ever a full lambda mock
+# standing in for it elsewhere in this suite - this is that missing test.
+if not HAVE_BS4:
+    print("  ! skipped: beautifulsoup4 and lxml are not installed")
+else:
+    _real_get = kp.get
+
+    def parse_cbk(html):
+        kp.get = lambda *a, **k: types.SimpleNamespace(text=html)
+        return kp.src_cbk()
+
+    PAGE_HEAD = "<body><h3>Key Rates</h3>"
+    TODAY_RATES = """
+    <p>CBR 8.75 % 08 Dec 2026</p>
+    <p>KESONIA 8.7509 % 17 Dec 2026</p>
+    <p>91-Day T-Bill 8.7493 % 21 Dec 2026</p>
+    <p>SLF (Disc Window) 9.25 % 08 Dec 2026</p>
+    <p>Deposit Rate 6.94 % Oct 2026</p>
+    <p>Savings Rate 3.25 % Oct 2026</p>
+    <p>Lending Rate 14.37 % Oct 2026</p>
+    <p>Inflation Rate 7.63 % Nov 2026</p>
+    """
+    TODAY_FX = "<p>US DOLLAR 130.49 STERLING POUND 166.13 EURO 139.61</p>"
+
+    got = parse_cbk(PAGE_HEAD + TODAY_RATES + TODAY_FX + "</body>")
+    ok("CBR reads under its new, shortened label",
+       got.get("cbr") == 8.75, str(got))
+    ok("the discount window reads inside its new SLF label",
+       got.get("discount") == 9.25, str(got))
+    ok("kesonia and the 91-day, whose labels did not change, still read",
+       got.get("kesonia") == 8.7509 and got.get("tbill") == 8.7493, str(got))
+    ok("repo has genuinely left the page, not silently miscounted as present",
+       "repo" not in got, str(got))
+    ok("sterling pound reads under its new, unabbreviated label",
+       got.get("kes_gbp") == 166.13, str(got))
+    ok("the new 'DD Mon YYYY' date is captured whole, not truncated at the space",
+       got.get("_dates", {}).get("cbr") == "08 Dec 2026", str(got.get("_dates")))
+    ok("a bare 'Mon YYYY' date, with no day, is captured whole too",
+       got.get("_dates", {}).get("inflation") == "Nov 2026", str(got.get("_dates")))
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        parse_cbk(PAGE_HEAD + TODAY_RATES + TODAY_FX + "</body>")
+    ok("the one field with no label left anywhere is named in the log, not left to "
+       "surface only as a staleness alert weeks later",
+       "no match for repo" in buf.getvalue(), buf.getvalue().strip())
+
+    OLD_RATES = """
+    <p>Central Bank Rate 8.75 % 11/08/2026</p>
+    <p>KESONIA 8.75 % 11/08/2026</p>
+    <p>91-Day T-Bill 8.77 % 11/08/2026</p>
+    <p>Discount Window 9.25 % 11/08/2026</p>
+    <p>REPO 9.25 % 11/08/2026</p>
+    <p>Inflation Rate 6.49 % 11/08/2026</p>
+    <p>Lending Rate 14.38 % 11/08/2026</p>
+    <p>Savings Rate 3.32 % 11/08/2026</p>
+    <p>Deposit Rate 6.84 % 11/08/2026</p>
+    """
+    OLD_FX = "<p>US DOLLAR 129.47 STG POUND 176.48 EURO 151.20</p>"
+    got_old = parse_cbk(PAGE_HEAD + OLD_RATES + OLD_FX + "</body>")
+    ok("the old full labels and slash dates still read too, so a reversion would not break this",
+       got_old.get("cbr") == 8.75 and got_old.get("discount") == 9.25
+       and got_old.get("repo") == 9.25 and got_old.get("kes_gbp") == 176.48
+       and got_old.get("_dates", {}).get("cbr") == "11/08/2026", str(got_old))
+
+    kp.get = _real_get
+
+    # A regression to the old bills-bonds/treasury-bills/ page would be silent
+    # otherwise: that page still answers 200, just with no panel on it any more.
+    ok("the Treasury-bills-on-offer URL points at its own dedicated page, not "
+       "the general how-to-invest page CBK moved this panel off of",
+       kp.CBK_BILLS == "https://centralbank.go.ke/treasury-bills-on-offer/",
+       kp.CBK_BILLS)
 
 print("\n── READING SERRARI'S BOND YIELD TABLE")
 # Real column headers from the live page on 06-10-2026: every header carries a

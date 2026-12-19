@@ -209,6 +209,16 @@ def src_cbk():
     Dates are captured alongside values because they are not uniform. KBRR in
     particular still carries a 2016 date, and a rate frozen for a decade should
     be labelled, not quietly treated as current.
+
+    Each rate carries a list of label spellings, tried in order, because CBK
+    has already renamed two of these on this exact page once ("Central Bank
+    Rate" to "CBR", "Discount Window" to "SLF (Disc Window)", found
+    19-12-2026 after 'cbr' and 'discount' sat silently carried forward) -
+    one spelling per field is a label this page has already shown it will
+    change without notice. REPO disappeared from the block entirely on the
+    same date, with no replacement label found anywhere on the page: that one
+    genuinely has no live reading to match, not a drifted label, so it is left
+    unmatched rather than guessed at.
     """
     out, dates = {}, {}
     try:
@@ -217,30 +227,47 @@ def src_cbk():
         m = re.search(r"Key Rates(.{0,700})", txt)
         block = m.group(1) if m else txt
 
-        rates = {
-            "cbr":       r"Central Bank Rate\s+([\d.]+)\s*%\s*([\d/A-Za-z,]+)?",
-            "kesonia":   r"KESONIA\s+([\d.]+)\s*%\s*([\d/A-Za-z,]+)?",
-            "discount":  r"Discount Window\s+([\d.]+)\s*%\s*([\d/A-Za-z,]+)?",
-            "tbill":     r"91-Day T-Bill\s+([\d.]+)\s*%\s*([\d/A-Za-z,]+)?",
-            "repo":      r"REPO\s+([\d.]+)\s*%\s*([\d/A-Za-z,]+)?",
-            "inflation": r"Inflation Rate\s+([\d.]+)\s*%\s*([\d/A-Za-z,]+)?",
-            "lending":   r"Lending Rate\s+([\d.]+)\s*%\s*([\d/A-Za-z,]+)?",
-            "savings":   r"Savings Rate\s+([\d.]+)\s*%\s*([\d/A-Za-z,]+)?",
-            "deposit":   r"Deposit Rate\s+([\d.]+)\s*%\s*([\d/A-Za-z,]+)?",
+        # CBK has moved from slash dates ("11/08/2026") to "11 Aug 2026" and
+        # bare "Aug 2026"; matching all three keeps whichever it uses next.
+        date = r"(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|[A-Za-z]{3,9}\s+\d{4}|\d{1,2}/\d{1,2}/\d{4})"
+        rate_labels = {
+            "cbr":       [r"Central Bank Rate", r"\bCBR\b"],
+            "kesonia":   [r"KESONIA"],
+            "discount":  [r"Discount Window", r"SLF\s*\(Disc(?:ount)?\s*Window\)"],
+            "tbill":     [r"91-Day T-Bill"],
+            "repo":      [r"\bREPO\b"],
+            "inflation": [r"Inflation Rate"],
+            "lending":   [r"Lending Rate"],
+            "savings":   [r"Savings Rate"],
+            "deposit":   [r"Deposit Rate"],
         }
-        for k, pat in rates.items():
-            mm = re.search(pat, block)
+        missing = []
+        for k, labels in rate_labels.items():
+            mm = next((x for x in
+                       (re.search(rf"{lbl}\s+([\d.]+)\s*%\s*{date}?", block)
+                        for lbl in labels) if x), None)
             if mm:
                 out[k] = float(mm.group(1))
                 if mm.group(2):
                     dates[k] = mm.group(2)
+            else:
+                missing.append(k)
+        if missing:
+            # Named here, not just left to go quiet and surface weeks later as
+            # a carried-forward staleness alert with no clue which label broke.
+            log(f"    cbk: no match for {', '.join(missing)} - "
+                f"label likely renamed or removed, check the live page")
 
         fxm = re.search(r"(US DOLLAR.{0,140})", txt)
         if fxm:
-            for k, pat in (("kes_usd", r"US DOLLAR\s+([\d.]+)"),
-                           ("kes_gbp", r"STG POUND\s+([\d.]+)"),
-                           ("kes_eur", r"EURO\s+([\d.]+)")):
-                mm = re.search(pat, fxm.group(1))
+            # "STG POUND" became "STERLING POUND" the same day as the Key
+            # Rates renames above - same fix, same reason.
+            for k, labels in (("kes_usd", [r"US DOLLAR"]),
+                               ("kes_gbp", [r"STG POUND", r"STERLING POUND"]),
+                               ("kes_eur", [r"EURO"])):
+                mm = next((x for x in
+                           (re.search(rf"{lbl}\s+([\d.]+)", fxm.group(1))
+                            for lbl in labels) if x), None)
                 if mm:
                     out[k] = float(mm.group(1))
         out["_dates"] = dates
@@ -578,7 +605,7 @@ def src_serrari_bonds():
     return out
 
 
-CBK_BILLS = "https://www.centralbank.go.ke/bills-bonds/treasury-bills/"
+CBK_BILLS = "https://centralbank.go.ke/treasury-bills-on-offer/"
 
 
 def _parse_date(raw):
@@ -638,16 +665,32 @@ def _rate(raw):
 
 def src_cbk_bills():
     """
-    Treasury bill rates, from the "Treasury Bills on Offer" panel on CBK's own
-    bills page.
+    Treasury bill rates, from the "Treasury Bills on Offer" panel.
 
-    Not from a table. The page carries eight of them and none holds the current
-    rates: there is an offer/maturity calendar, three enormous auction result
-    archives keyed by issue number, a twelve-row sample of 91-day results from
-    2016, a 4,500-row OTC deal blotter, and two re-discount calculators. The
-    first version of this function searched for a table with a tenor column and
-    a rate column, found the 2016 sample, and reported a ten-year-old rate as
-    current.
+    CBK split this out of its old bills-bonds/treasury-bills/ page into its own
+    URL (found 19-12-2026, after 182-day sat carried forward and alerting
+    stale for two weeks): that old page is now a general how-to-invest guide
+    that only links to the panel, and no longer carries it at all.
+
+    The page also carries this same heading as a plain page title, ahead of a
+    cookie-consent banner, before the real panel - matching on the heading
+    text alone silently grabbed that banner as "the panel" the day the new
+    page's title happened to repeat it. The anchor below is whichever tenor
+    heading appears first, immediately followed by "Issue Number:", which only
+    the real data carries - the nav/title copy repeats the heading but never
+    that pairing. Anchored on any tenor, not hardcoded to 91-DAY specifically:
+    an earlier version of this fix anchored on 91-DAY alone, so a week with
+    only 182 and 364 on offer (91-DAY genuinely absent some weeks) lost all
+    three tenors instead of the two that were actually there - caught by the
+    critic review of this same fix, before it shipped.
+
+    Not from a table either. The page carries eight of them and none holds the
+    current rates: there is an offer/maturity calendar, three enormous auction
+    result archives keyed by issue number, a twelve-row sample of 91-day
+    results from 2016, a 4,500-row OTC deal blotter, and two re-discount
+    calculators. The first version of this function searched for a table with
+    a tenor column and a rate column, found the 2016 sample, and reported a
+    ten-year-old rate as current.
 
     The figures are in a text panel instead, one column per tenor:
 
@@ -657,8 +700,8 @@ def src_cbk_bills():
         Value Dated: 7th September 2026
         Previous Average Interest Rate: 8.7692%
 
-    which is read the way src_cbk reads the homepage's Key Rates block: by
-    regular expression over the page's text, anchored on the tenor headings.
+    which is read by regular expression over the page's text, anchored on the
+    tenor headings.
 
     One honesty note carried into the date. The rate shown is the *previous*
     auction's average, while the date shown is the auction now on offer. Bills
@@ -670,10 +713,10 @@ def src_cbk_bills():
     TENORS = (("91", "tbill"), ("182", "tbill182"), ("364", "tbill364"))
     try:
         txt = BeautifulSoup(get(CBK_BILLS).text, "lxml").get_text(" ", strip=True)
-        m = re.search(r"Treasury Bills on Offer(.{0,1600})", txt, re.I | re.S)
+        m = re.search(r"\b(?:91|182|364)\s*-?\s*DAY\b(?=\s*Issue Number\s*:)", txt, re.I)
         if not m:
             raise RuntimeError("the 'Treasury Bills on Offer' panel is not on the page")
-        block = m.group(1)
+        block = txt[m.start():m.start() + 1600]
 
         offers = []
         for days, key in TENORS:
