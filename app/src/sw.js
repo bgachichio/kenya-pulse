@@ -106,7 +106,10 @@ self.addEventListener("pushsubscriptionchange", event => {
       });
       await fetch("https://gachichio.org/pulse/push/refresh", {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ oldEndpoint: old.endpoint, subscription: fresh.toJSON() }),
+        body: JSON.stringify({
+          oldEndpoint: old.endpoint, subscription: fresh.toJSON(),
+          auth: old.toJSON().keys?.auth || "",
+        }),
       });
     } catch { /* the next app open resubscribes */ }
   })());

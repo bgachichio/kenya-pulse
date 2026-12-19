@@ -98,8 +98,10 @@ ok('escape closes the sheet', !(await page.locator('body').innerText()).includes
 console.log('\n── EVERY CONTROL IS BIG ENOUGH FOR A FINGER');
 /* Height is the axis a phone actually gets wrong, and it is the one the app
    can always satisfy. Width is not: the vitals strip puts one mark per
-   indicator across the screen, and 33 marks cannot each be 44px wide on a
-   360px phone. Those are measured for height and named as the exception. */
+   indicator across the screen, and 30 marks cannot each be 44px wide on a
+   360px phone; the Trends chart's year bars are the same shape, tiling
+   20-plus years with no gaps. Both are measured for height and named as
+   exceptions in DESIGN-COMPLIANCE.md §18 (2 and 4). */
 const small = await page.evaluate(()=>{
   const out=[];
   for(const el of document.querySelectorAll('button,a,input,[role="switch"],[role="tab"]')){

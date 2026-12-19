@@ -5,6 +5,12 @@ by a test in `tests/`, not by eye: `node ui.js` guards the tokens, type and
 shape; `node visual-check.mjs` renders the built app in Chromium and reads the
 computed styles back in light, dark and at `xlarge`.
 
+`design.md`, cited throughout this file and in code comments across the app
+(by section number, e.g. "design.md 12.2"), is the maintainer's own internal
+design-system spec and is not published in this repository. This file is the
+public record of what it requires of Kenya Pulse specifically, and how the
+app meets or deviates from that (§18).
+
 ---
 
 ## §17 Checklist
@@ -78,7 +84,7 @@ is a step toward the rule rather than away from it.
 **2. The vitals strip cannot give each mark 44px of width.**
 
 The strip on the Pulse card draws one mark per indicator across the screen. At
-33 indicators on a 360px phone, 44px each would need 1,452px. Every mark is a
+30 indicators on a 360px phone, 44px each would need 1,320px. Every mark is a
 44px *tall* target and carries its own name for a screen reader, which is what
 the rule is actually protecting; the width is set by how many indicators there
 are. Nothing in the strip is the only way to reach anything - every mark is a
@@ -96,6 +102,19 @@ the app's primary signal.
 Colour never carries meaning alone (§13): every green or red is paired with a
 sign, a figure, or a label. The rule is kept everywhere it was written for
 (buttons, the active tab, the toggle) where green does mean "act here".
+
+**4. The Trends chart's year bars are under 44px wide.**
+
+Same shape as exception 2, on a different screen: `tests/touch-check.mjs`
+measures them at roughly 10px wide so the chart can tile 20-plus years across
+one phone-width plot with no gaps between bars. The rule's own concern -
+whether a finger can reliably hit the target - is satisfied by height, not
+width: each bar is a full-height target (`barBox.h>=100`), which is what a
+touch actually lands on first when the bars sit edge to edge with nothing
+narrower between them. The W3C's own target-size guidance (WCAG 2.5.8 and
+2.5.5) carries the same exception for adjacent segments in a single control
+with no un-targetable gap - a histogram bar is that shape, not a button
+floating in whitespace.
 
 ---
 

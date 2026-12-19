@@ -54,6 +54,8 @@ jobs:
       - run: pip check
       - name: push API routes against a throwaway store
         run: python -W ignore -m unittest tests.test_push_server
+      - name: push service logic - due times, VAPID signing, the SSRF allowlist
+        run: python tests/push_test.py
 
   app:
     runs-on: ubuntu-24.04
@@ -75,4 +77,12 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: audit (runtime dependencies, high and above)
         run: npm audit --omit=dev --audit-level=high
+      - name: lint
+        run: npm run lint
       - run: npm run build
+      - name: app logic, mounted under Node - no browser
+        working-directory: tests
+        run: |
+          npm ci --no-audit --no-fund
+          for f in verify persist storage2 mobile trends share v4 ui e2e notify \
+                   interact coherence errorboundary; do node "$f.js"; done

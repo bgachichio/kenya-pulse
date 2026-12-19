@@ -113,7 +113,7 @@ print("\n── THE API")
 from fastapi.testclient import TestClient  # noqa: E402
 
 client = TestClient(P.build_app())
-r = client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": {}},
+r = client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": {"p256dh": "p1", "auth": "a1"}},
                                     "time": "07:30", "days": [1, 3, 5], "tz": "Africa/Nairobi"})
 ok("subscribe accepted", r.status_code == 200, r.text)
 stored = json.loads(Path(os.environ["KP_PUSH_STORE"]).read_text())
@@ -124,43 +124,59 @@ ok("store is not world-readable",
    oct(Path(os.environ["KP_PUSH_STORE"]).stat().st_mode)[-3:] == "600",
    oct(Path(os.environ["KP_PUSH_STORE"]).stat().st_mode)[-3:])
 
-r = client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": {}},
+r = client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": {"p256dh": "p1", "auth": "a1"}},
                                     "time": "09:00", "days": [0], "tz": "Africa/Nairobi"})
 stored = json.loads(Path(os.environ["KP_PUSH_STORE"]).read_text())
 ok("re-subscribing updates rather than duplicates", len(stored) == 1 and stored[CHROME]["time"] == "09:00")
 
-bad = client.post("/subscribe", json={"subscription": {"endpoint": "https://169.254.169.254/x"}})
+KEYS1 = {"p256dh": "p1", "auth": "a1"}
+KEYS2 = {"p256dh": "p2", "auth": "a2"}
+
+bad = client.post("/subscribe", json={"subscription": {"endpoint": "https://169.254.169.254/x", "keys": KEYS1}})
 ok("rejects an endpoint that is not a push service", bad.status_code == 400, bad.text)
-bad = client.post("/subscribe", json={"subscription": {"endpoint": CHROME}, "time": "25:99"})
+bad = client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": KEYS1}, "time": "25:99"})
 ok("rejects a nonsense time", bad.status_code == 400, bad.text)
-r = client.post("/subscribe", json={"subscription": {"endpoint": CHROME}, "tz": "Mars/Olympus"})
+r = client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": KEYS1}, "tz": "Mars/Olympus"})
 stored = json.loads(Path(os.environ["KP_PUSH_STORE"]).read_text())
 ok("falls back to Nairobi on an unknown timezone", stored[CHROME]["tz"] == "Africa/Nairobi")
-r = client.post("/subscribe", json={"subscription": {"endpoint": CHROME}, "days": [1, 9, -2, 3, 3]})
+r = client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": KEYS1}, "days": [1, 9, -2, 3, 3]})
 stored = json.loads(Path(os.environ["KP_PUSH_STORE"]).read_text())
 ok("filters impossible days", stored[CHROME]["days"] == [1, 3], str(stored[CHROME]["days"]))
+
+bad = client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": {"p256dh": "p1"}}})
+ok("rejects a subscription with no auth secret", bad.status_code == 422, bad.text)
+bad = client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": "not-an-object"}})
+ok("rejects a subscription whose keys are not an object", bad.status_code == 422, bad.text)
+huge = client.post("/subscribe", json={"subscription": {"endpoint": CHROME,
+                                                         "keys": {"p256dh": "p" * 300, "auth": "a1"}}})
+ok("rejects an oversized key rather than storing it verbatim", huge.status_code == 422, huge.text)
 
 ok("serves the public key", client.get("/key").json()["key"].startswith("B"))
 ok("health reports the count", client.get("/health").json()["subscriptions"] == 1)
 
-r = client.post("/refresh", json={"oldEndpoint": CHROME,
-                                  "subscription": {"endpoint": APPLE, "keys": {}}})
+r = client.post("/refresh", json={"oldEndpoint": CHROME, "auth": KEYS1["auth"],
+                                  "subscription": {"endpoint": APPLE, "keys": KEYS2}})
 stored = json.loads(Path(os.environ["KP_PUSH_STORE"]).read_text())
 ok("rotation carries the preferences to the new address",
    r.status_code == 200 and APPLE in stored and CHROME not in stored
    and stored[APPLE]["days"] == [1, 3])
 ok("rotation of an unknown subscription is a 404",
    client.post("/refresh", json={"oldEndpoint": "https://fcm.googleapis.com/fcm/send/nope",
-                                 "subscription": {"endpoint": CHROME}}).status_code == 404)
+                                 "subscription": {"endpoint": CHROME, "keys": KEYS1}}).status_code == 404)
+ok("rotating without the old auth secret is refused, not honoured",
+   client.post("/refresh", json={"oldEndpoint": APPLE,
+                                 "subscription": {"endpoint": CHROME, "keys": KEYS1}}).status_code == 403)
 
-client.post("/unsubscribe", json={"endpoint": APPLE})
+ok("unsubscribing without the auth secret is refused",
+   client.post("/unsubscribe", json={"endpoint": APPLE}).status_code == 403)
+client.post("/unsubscribe", json={"endpoint": APPLE, "auth": KEYS2["auth"]})
 ok("unsubscribe empties the store",
    json.loads(Path(os.environ["KP_PUSH_STORE"]).read_text()) == {})
 
 print("\n── CHANGING THE TIME REPLACES THE SCHEDULE, IT DOES NOT ADD ONE")
-client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": {}},
+client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": {"p256dh": "p1", "auth": "a1"}},
                                 "time": "08:00", "days": [0, 1, 2, 3, 4, 5, 6], "tz": "Africa/Nairobi"})
-client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": {}},
+client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": {"p256dh": "p1", "auth": "a1"}},
                                 "time": "14:00", "days": [0, 1, 2, 3, 4, 5, 6], "tz": "Africa/Nairobi"})
 store = json.loads(Path(os.environ["KP_PUSH_STORE"]).read_text())
 ok("still exactly one schedule for the device", len(store) == 1, f"{len(store)} records")
@@ -180,7 +196,7 @@ ok("and not again that day", len(fired) == 1, str(len(fired)))
 
 # Re-sending the *same* schedule must never buy a second briefing. The app
 # posts its settings again on every launch, so this is the common case.
-client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": {}},
+client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": {"p256dh": "p1", "auth": "a1"}},
                                 "time": "14:00", "days": [0, 1, 2, 3, 4, 5, 6], "tz": "Africa/Nairobi"})
 store = json.loads(Path(os.environ["KP_PUSH_STORE"]).read_text())
 ok("re-posting an unchanged schedule keeps the day's record",
@@ -190,7 +206,7 @@ ok("so the app re-registering on launch sends nothing", len(fired) == 1, str(len
 
 # Moving the time to a moment still ahead SHOULD fire today. Silence here is
 # what makes a reader who has just set a new time think the feature is broken.
-client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": {}},
+client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": {"p256dh": "p1", "auth": "a1"}},
                                 "time": "17:00", "days": [0, 1, 2, 3, 4, 5, 6], "tz": "Africa/Nairobi"})
 store = json.loads(Path(os.environ["KP_PUSH_STORE"]).read_text())
 ok("changing the time clears the day's record",
@@ -204,7 +220,7 @@ P.send_due(now_utc=at("2026-08-26T14:00:00"), sender=lambda s, p: fired.append(s
 ok("and the new time does fire today", len(fired) == 2, str(len(fired)))
 
 # ...but a reader who keeps moving it does not collect one per move.
-client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": {}},
+client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": {"p256dh": "p1", "auth": "a1"}},
                                 "time": "18:00", "days": [0, 1, 2, 3, 4, 5, 6], "tz": "Africa/Nairobi"})
 store = json.loads(Path(os.environ["KP_PUSH_STORE"]).read_text())
 ok("a third change is refused, with a reason",
@@ -217,17 +233,17 @@ ok("and it fires at the new time tomorrow",
    str(P.due_reason(store[CHROME], at("2026-08-27T15:05:00"))))
 
 # An old record written before sentCount existed must not break.
-legacy = {"subscription": {"endpoint": CHROME, "keys": {}}, "time": "08:00",
+legacy = {"subscription": {"endpoint": CHROME, "keys": {"p256dh": "p1", "auth": "a1"}}, "time": "08:00",
           "days": [0, 1, 2, 3, 4, 5, 6], "tz": "Africa/Nairobi", "lastSent": None}
 ok("a record with no count is due", P.is_due(legacy, at("2026-08-27T05:00:00")),
    str(P.due_reason(legacy, at("2026-08-27T05:00:00"))))
 
-client.post("/unsubscribe", json={"endpoint": CHROME})
+client.post("/unsubscribe", json={"endpoint": CHROME, "auth": "a1"})
 
 print("\n── A SENDING PASS")
-client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": {}},
+client.post("/subscribe", json={"subscription": {"endpoint": CHROME, "keys": {"p256dh": "p1", "auth": "a1"}},
                                 "time": "08:00", "days": [0, 1, 2, 3, 4, 5, 6], "tz": "Africa/Nairobi"})
-client.post("/subscribe", json={"subscription": {"endpoint": APPLE, "keys": {}},
+client.post("/subscribe", json={"subscription": {"endpoint": APPLE, "keys": {"p256dh": "p2", "auth": "a2"}},
                                 "time": "20:00", "days": [0, 1, 2, 3, 4, 5, 6], "tz": "Africa/Nairobi"})
 seen = []
 tally = P.send_due(now_utc=at("2026-08-24T05:00:00"), sender=lambda s, p: seen.append((s, p)))
@@ -303,7 +319,7 @@ try:
 except Exception as e:  # noqa: BLE001
     ok("VAPID signing", False, repr(e))
 
-enc = WebPusher(info).encode(json.dumps({"a": 1}))
+enc = WebPusher(info).encode(json.dumps({"a": 1}).encode())
 ok("ciphertext is bytes on the wire", isinstance(enc.get("body"), (bytes, bytearray)))
 
 # curl mode writes the encrypted body beside the tests; it is not ours to keep

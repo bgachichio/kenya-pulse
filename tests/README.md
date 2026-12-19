@@ -24,9 +24,11 @@ cd ../app && npm run build && cd ../tests && node visual-check.mjs
 node touch-check.mjs
 
 # the push server: due-time maths, the endpoint allowlist, VAPID signing.
-# requirements-test.txt holds the test-only extras, kept out of the deploy set.
+# httpx is the one extra push_test.py and test_push_server.py both need
+# beyond requirements-push.txt (FastAPI's TestClient), kept out of the
+# deploy set because the service itself never imports it.
 python3 -m venv ../.venv-push
-../.venv-push/bin/pip install -r ../requirements-push.txt -r requirements-test.txt
+../.venv-push/bin/pip install -r ../requirements-push.txt httpx==0.28.1
 ../.venv-push/bin/python push_test.py
 
 # the push API's FastAPI routes, run directly: this is what CI runs after

@@ -41,6 +41,7 @@ tests/ui.mjs.js
 tests/interact.mjs.js
 tests/coherence.mjs.js
 tests/v4.mjs.js
+tests/errorboundary.mjs.js
 encrypted.data
 
 # noise

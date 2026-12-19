@@ -49,7 +49,6 @@ STATE   = os.path.join(HERE, "state.json")
 
 FAST    = "--fast"    in sys.argv
 REMIND  = "--remind"  in sys.argv
-REMIND  = "--remind"  in sys.argv
 DRY     = "--dry"     in sys.argv
 HEALTH  = "--health"  in sys.argv
 SOURCES = "--sources" in sys.argv
@@ -74,20 +73,58 @@ def log(*a):
     print(f"[{datetime.now().strftime('%H:%M:%S')}]", *a, flush=True)
 
 
+def _atomic_write_json(path, obj, **kw) -> None:
+    """data.json is served live by the same box that writes it. open(path,"w")
+    truncates before a single byte lands, so a GET mid-write can read a
+    partial or empty file. Write beside it and rename, which POSIX makes a
+    single atomic step: a reader always sees either the old file or the
+    new one, never a page half of each."""
+    import tempfile
+    d = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(obj, fh, **kw)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _redact(e) -> str:
+    """requests' own exception text routinely embeds the request URL - a
+    MaxRetryError or ConnectionError's str() quotes the path it was trying,
+    token included for a Telegram call. A leak is a leak whether or not the
+    outage that caused it was anyone's fault, so this runs on every exception
+    before it reaches a log line, not only ones already believed to be safe."""
+    s = str(e)
+    return s.replace(TG_TOKEN, "***") if TG_TOKEN else s
+
+
 def get(url, tries=3, timeout=30, plain=False):
-    """Every network call goes through here. Retries, swaps header profile on
-    403, and never raises past its own caller."""
-    profiles = [UA_PLAIN, UA_BROWSER] if plain else [UA_BROWSER, UA_PLAIN]
+    """Every network call goes through here. Retries, and on a 403
+    specifically swaps header profile - some sites block one profile and not
+    the other. A timeout, a DNS failure or a 500 is not fixed by a different
+    header, so those retry with the same profile rather than doubling every
+    round's cost on a host that was never going to answer either way."""
+    first, second = ([UA_PLAIN, UA_BROWSER] if plain else [UA_BROWSER, UA_PLAIN])
     last = None
     for n in range(tries):
-        for h in profiles:
-            try:
-                r = requests.get(url, headers=h, timeout=timeout)
-                if r.status_code == 200:
-                    return r
-                last = f"HTTP {r.status_code}"
-            except Exception as e:
-                last = str(e)[:80]
+        try:
+            r = requests.get(url, headers=first, timeout=timeout)
+            if r.status_code == 200:
+                return r
+            last = f"HTTP {r.status_code}"
+            if r.status_code == 403:
+                r2 = requests.get(url, headers=second, timeout=timeout)
+                if r2.status_code == 200:
+                    return r2
+                last = f"HTTP {r2.status_code}"
+        except Exception as e:
+            last = str(e)[:80]
         time.sleep(1.2 * (n + 1))
     raise RuntimeError(last or "unreachable")
 
@@ -104,6 +141,14 @@ REGISTER = {
     "tbill182":  ("182-day Treasury bill",        "Policy",   "%",       0, "weekly"),
     "tbill364":  ("364-day Treasury bill",        "Policy",   "%",       0, "monthly"),
     "bond10":    ("10-year bond",                 "Policy",   "%",       0, "monthly"),
+    # Keyed everywhere else (PRECEDENCE, PLAUSIBLE, TAX, MANUAL_CADENCE,
+    # RELEASES, _RUNG_SHORT) but missing here until now, which meant a single
+    # failed src_serrari_bonds() run dropped it to None with no carry-forward
+    # safety net - the one ladder rung every other rung gets - and it could
+    # never appear in signals/score() output (no z-score, no sparkline, no
+    # staleness flag), both because carry_forward() and score() only ever
+    # walk REGISTER.
+    "infra":     ("Infrastructure bond",          "Policy",   "%",       0, "monthly"),
 
     "inflation": ("Headline inflation",           "Prices",   "%",      -1, "monthly"),
 
@@ -272,7 +317,7 @@ def src_cbk():
         out["_dates"] = dates
         log(f"    cbk: {len(out)-1} values in one request")
     except Exception as e:
-        log(f"    cbk FAILED: {e}")
+        log(f"    cbk FAILED: {type(e).__name__}: {e}")
     return out
 
 
@@ -295,7 +340,7 @@ def src_nse():
             out["_asof"] = mm.group(1)
         log(f"    nse: {len(out)-1} values, as of {out.get('_asof','?')}")
     except Exception as e:
-        log(f"    nse FAILED: {e}")
+        log(f"    nse FAILED: {type(e).__name__}: {e}")
     return out
 
 
@@ -319,7 +364,7 @@ def src_fred():
                 out[key] = vals[-1][1]
                 out[f"_{key}_asof"] = vals[-1][0]
         except Exception as e:
-            log(f"    fred {key}: {e}")
+            log(f"    fred {key} FAILED: {type(e).__name__}: {e}")
     log(f"    fred: fed {out.get('fed_funds')}, us10y {out.get('us10y')}, "
         f"brent {out.get('brent')}")
     return out
@@ -341,7 +386,7 @@ def src_imf():
             ser = {int(y): v for y, v in ser.items() if v is not None}
             return key, dict(sorted(ser.items())) if ser else None
         except Exception as e:
-            log(f"    imf {key}: {e}")
+            log(f"    imf {key} FAILED: {type(e).__name__}: {e}")
             return key, None
 
     jobs = [(k, c, "KEN") for k, c in IMF_KENYA.items()]
@@ -379,7 +424,7 @@ def src_worldbank():
             ser = {int(r["date"]): r["value"] for r in rows if r["value"] is not None}
             return key, dict(sorted(ser.items())) if ser else None
         except Exception as e:
-            log(f"    worldbank {key}: {e}")
+            log(f"    worldbank {key} FAILED: {type(e).__name__}: {e}")
             return key, None
 
     jobs = list(WB_CODES.items()) + [(f"fb_{k}", t[0]) for k, t in WB_FALLBACK.items()]
@@ -439,13 +484,10 @@ def src_serrari():
         quartile = funds[:max(1, len(funds) // 4)]
         out["mmf_top"] = round(st.mean(f["gross"] for f in quartile), 2)
         out["mmf_avg"] = round(st.mean(f["gross"] for f in funds), 2)
-        out["_best"] = {"name": funds[0]["name"], "gross": funds[0]["gross"],
-                        "min": funds[0]["min"], "count": len(funds),
-                        "quartileN": len(quartile)}
         log(f"    serrari: {len(funds)} funds · top quartile {out['mmf_top']}% · "
             f"average {out['mmf_avg']}% · best {funds[0]['name'][:28]} {funds[0]['gross']}%")
     except Exception as e:
-        log(f"    serrari FAILED: {e}")
+        log(f"    serrari FAILED: {type(e).__name__}: {e}")
     return out
 
 
@@ -599,7 +641,7 @@ def src_serrari_bonds():
         # Nothing, not the half of it that parsed before the failure. A partly
         # read table hands back numbers from the wrong columns, and a plausible
         # wrong number beats a missing one straight into the ladder.
-        log(f"    serrari bonds FAILED: {e}")
+        log(f"    serrari bonds FAILED: {type(e).__name__}: {e}")
         return {}
     return out
 
@@ -772,7 +814,7 @@ def src_cbk_bills():
             f"· 364d {out.get('tbill364')}% · auction {out.get('_asof', '?')}")
     except Exception as e:
         # Nothing, not the half that parsed before the failure.
-        log(f"    cbk bills FAILED: {e}")
+        log(f"    cbk bills FAILED: {type(e).__name__}: {e}")
         return {}
     return out
 
@@ -809,7 +851,7 @@ def src_serrari_bills():
         # Nothing, not the half of it that parsed before the failure. A partly
         # read table hands back numbers from the wrong columns, and a plausible
         # wrong number beats a missing one straight into the ladder.
-        log(f"    serrari bills FAILED: {e}")
+        log(f"    serrari bills FAILED: {type(e).__name__}: {e}")
         return {}
     return out
 
@@ -844,7 +886,7 @@ def src_te():
                 continue
             out[key] = value
         except Exception as e:
-            log(f"    te {key}: {e}")
+            log(f"    te {key} FAILED: {type(e).__name__}: {e}")
     log(f"    trading economics: {len(out)} values {dict(out)}")
     return out, dates
 
@@ -885,7 +927,7 @@ def src_te_bond10():
         dates["bond10"] = f"{mm.group(4)}-{month:02d}-{int(mm.group(3)):02d}"
         out["bond10"] = value
     except Exception as e:
-        log(f"    te bond10 FAILED: {e}")
+        log(f"    te bond10 FAILED: {type(e).__name__}: {e}")
     log(f"    trading economics bond10: {out.get('bond10')}")
     return out, dates
 
@@ -902,7 +944,7 @@ def src_fx():
             if d["rates"].get(cur):
                 out[key] = round(kes / d["rates"][cur], 2)
     except Exception as e:
-        log(f"    fx FAILED: {e}")
+        log(f"    fx FAILED: {type(e).__name__}: {e}")
     return out
 
 
@@ -1249,10 +1291,17 @@ def build_ladder(v, fresh=None):
         net = gross * (1 - t)
         real = net - infl
         f = fresh.get(rid, {})
+        # The 0.05 floor on "real" stops a division near zero, but a real
+        # return just above it (say 0.06%) still produces "1,200.0 years" -
+        # arithmetically correct and useless as a figure a reader would act
+        # on. Cap the output itself rather than chase the right floor for
+        # "real": past 100 years nothing is being communicated except that
+        # the return is thin, which "real" already says on its own.
+        doubling = round(72 / real, 1) if real > 0.05 else None
         out.append({"id": rid, "label": label, "gross": round(gross, 2),
                     "taxPct": round(t * 100), "net": round(net, 2),
                     "real": round(real, 2), "note": note,
-                    "doublingYears": round(72 / real, 1) if real > 0.05 else None,
+                    "doublingYears": doubling if doubling and doubling < 100 else None,
                     "asOf": f.get("asOf"), "ageDays": f.get("ageDays"),
                     "stale": bool(f.get("stale")) if rid != "cash" else False,
                     "typed": rid in MANUAL_CADENCE})
@@ -2034,7 +2083,12 @@ def source_health(by_source):
     """Which of gather()'s named sources returned an actual reading this run,
     not just an entry in the dict. Shared by --sources and the immediate
     outage check in main() so the two definitions of "live" can't drift
-    apart and disagree with each other."""
+    apart and disagree with each other. The != "manual" guard only has
+    anything to exclude at the --sources call site, where by_source already
+    carries a "manual" entry: main()'s own call happens deliberately before
+    by_source["manual"] is set, so that this outage check reflects the
+    network sources alone and a working manual.json can't mask every real
+    source being down."""
     named = [n for n in by_source if not n.startswith("_") and n != "manual"]
     live = [n for n in named
             if any(not k.startswith("_") and isinstance(v, (int, float))
@@ -2201,7 +2255,7 @@ def health_report():
                   f"in {time.time()-t:.1f}s")
             ok += 1
         except Exception as e:
-            print(f"  {name:22} {'DOWN':11} {e}")
+            print(f"  {name:22} {'DOWN':11} {_redact(e)}")
     print(f"\n  {ok} of {len(checks)} reachable. A data source being down does not break "
           f"the app - the last good reading is carried forward and labelled with its age.\n"
           f"  Telegram being down means alerts go silent instead, including this one.")
@@ -2251,7 +2305,7 @@ def notify(text):
         else:
             log("  telegram sent")
     except Exception as e:
-        log(f"  telegram FAILED: {e}")
+        log(f"  telegram FAILED: {_redact(e)}")
 
 
 # ===========================================================================
@@ -2366,7 +2420,6 @@ def main():
                "generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                "frozenDays": frozen,
                "inputProblems": sheet_problems,
-               "bestMmf": by_source.get("serrari", {}).get("_best"),
                "fallbacks": fallbacks,
                "staleRates": [r["label"] for r in ladder if r.get("stale")],
                "signals": signals, "ladder": ladder, "chain": chain,
@@ -2415,10 +2468,10 @@ def main():
         return
 
     os.makedirs(PUBLIC, exist_ok=True)
-    json.dump(payload, open(OUT, "w"), separators=(",", ":"))
+    _atomic_write_json(OUT, payload, separators=(",", ":"))
     if spine:
-        json.dump(spine, open(SPINE, "w"), separators=(",", ":"))
-    json.dump(state, open(STATE, "w"))
+        _atomic_write_json(SPINE, spine, separators=(",", ":"))
+    _atomic_write_json(STATE, state)
     with open(LOG, "a") as f:
         f.write(json.dumps({"asOf": asof, "run": "fast" if FAST else "full",
                             "values": {k: round(v, 4) for k, v in values.items()},

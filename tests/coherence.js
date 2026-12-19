@@ -216,6 +216,29 @@ const tinyMove={id:'x',value:9.001,prior:9,dir:1};
 ok('a move too small to show at two decimal places does not claim a colour it cannot show',
    deltaColor(tinyMove,C)===C.faint);
 
+console.log('\n── stateOf() TAKES BOTH DIRECTIONS, NOT JUST "RISING IS GOOD"');
+/* Every stateOf() case above reaches it through an early return (a band
+   violation, or dir===0) and never touches the (m > 0) === (i.dir > 0) line
+   itself. dir===1 ("rising is good", e.g. NASI) and dir===-1 ("rising is
+   bad", e.g. inflation) are mirror-image inputs to that same comparison; a
+   sign error there would read as "good" and "stress" swapped for every
+   dir===-1 indicator on the dashboard - debt, inflation, NPLs - while every
+   dir===1 one kept passing. */
+ok('dir=1 (rising is good): a rise reads good',
+   stateOf({id:'x',value:10,prior:9,dir:1})==='good');
+ok('dir=1: a fall reads stress',
+   stateOf({id:'x',value:9,prior:10,dir:1})==='stress');
+ok('dir=-1 (rising is bad, e.g. inflation): a rise reads stress, not good',
+   stateOf({id:'inflation',value:10,prior:9,dir:-1})==='stress');
+ok('dir=-1: a fall reads good',
+   stateOf({id:'inflation',value:9,prior:10,dir:-1})==='good');
+ok('dir=0 is steady regardless of a real move',
+   stateOf({id:'x',value:10,prior:9,dir:0})==='steady');
+ok('no prior reading at all is steady, not a guessed direction',
+   stateOf({id:'x',value:10,prior:null,dir:1})==='steady');
+ok('a move under the 1% noise floor is steady even with a clear direction',
+   stateOf({id:'x',value:9.05,prior:9,dir:1})==='steady');
+
 console.log('\n── A SOURCE ANSWERING IS NOT THE SAME AS ITS FIGURE BEING CURRENT');
 /* The NSE incident this section guards: five indices sat on a 17 August
    reading for five weeks while the collector kept running successfully -
@@ -267,6 +290,35 @@ const noDateAtAll = mergeFeed(SEED, {asOf: '2026-09-19', signalDates: {},
 ok('with no date for this id at all, the seed\'s own label is kept, not blanked',
    noDateAtAll.indicators.find(i => i.id === 'nasi').asOf === SEED.indicators.find(i => i.id === 'nasi').asOf,
    noDateAtAll.indicators.find(i => i.id === 'nasi').asOf);
+
+console.log('\n── A MALFORMED FEED CANNOT REACH RENDER');
+/* The bug: data.ladder.map() renders r.gross.toFixed(2) with no guard
+   anywhere. A live ladder row missing "gross" used to reach that line
+   directly and crash the whole Edge tab - with no error boundary in the app,
+   that meant a blank white screen, not just a broken row. */
+const badGross = mergeFeed(SEED, {asOf: 'x', signals: [],
+  ladder: [{ id: 'infra', label: 'Infrastructure bond', net: 12.8, real: 6.3 }]});
+ok('a ladder row missing "gross" is dropped, not passed through to crash .toFixed()',
+   badGross.ladder === SEED.ladder, badGross.ladder);
+
+const goodLadder = [{ id: 'infra', label: 'Infrastructure bond', gross: 12.8, net: 12.8, real: 6.31 }];
+const okLadder = mergeFeed(SEED, {asOf: 'x', signals: [], ladder: goodLadder});
+ok('a well-shaped ladder row is still accepted',
+   okLadder.ladder.length === 1 && okLadder.ladder[0].id === 'infra', okLadder.ladder);
+
+const mixedLadder = [...goodLadder, { id: 'bond10', label: '10-year bond', gross: 'thirteen' }];
+const partialLadder = mergeFeed(SEED, {asOf: 'x', signals: [], ladder: mixedLadder});
+ok('one bad row in an otherwise good feed drops only that row, not the whole ladder',
+   partialLadder.ladder.length === 1 && partialLadder.ladder[0].id === 'infra', partialLadder.ladder);
+
+/* The bug's quieter cousin: an unvalidated normalLo/normalHi/value does not
+   crash - the marker's left: calc(NaN% - 3px) just silently fails to apply -
+   but a break rendered with no marker at all is still a wrong row shown as
+   if it were a real one. */
+const badBreak = mergeFeed(SEED, {asOf: 'x', signals: [],
+  breaks: [{ name: 'CBR vs KESONIA', unit: 'pp', state: 'normal' }]});
+ok('a break missing its numeric range is dropped rather than rendered with calc(NaN%...)',
+   badBreak.breaks === SEED.breaks, badBreak.breaks);
 
 console.log(`\n${'═'.repeat(50)}\n  ${pass} passed, ${fail} failed\n${'═'.repeat(50)}`);
 process.exit(fail?1:0);

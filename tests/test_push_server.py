@@ -40,7 +40,7 @@ class PushServer(unittest.TestCase):
         r = self.c.get("/key"); self.assertEqual((r.status_code, r.json()), (200, {"key": "TESTKEY"}))
 
     def test_unknown_push_service_is_refused(self):
-        bad = dict(GOOD, subscription={"endpoint": "https://evil.example/x", "keys": {}})
+        bad = dict(GOOD, subscription={"endpoint": "https://evil.example/x", "keys": {"p256dh": "x", "auth": "y"}})
         r = self.c.post("/subscribe", json=bad); self.assertEqual(r.status_code, 400)
 
     def test_bad_time_is_refused(self):

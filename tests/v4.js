@@ -63,7 +63,7 @@ ok('plain definition present', t.includes('banks actually charge each other'), '
 let covered=0, missing=[];
 const SRC=fs.readFileSync(require('path').resolve(__dirname, '../app/src/App.jsx'),'utf8');
 // core inflation and private credit growth were removed: no automatic source exists
-for(const id of ['cbr','kesonia','tbill','tbill182','tbill364','discount','inflation','lending',
+for(const id of ['cbr','kesonia','tbill','tbill182','tbill364','discount','infra','inflation','lending',
   'deposit','savings','npl','kes_usd','kes_eur','kes_gbp','cab','gdp','pmi',
   'nasi','nse20','nse25','bank_idx','mktcap','debt','debt_gdp','fed_funds','us10y',
   'ssa_gdp','world_gdp','bond10']){
@@ -71,7 +71,7 @@ for(const id of ['cbr','kesonia','tbill','tbill182','tbill364','discount','infla
   const seg=SRC.slice(i, i+2400);
   if(seg.includes('what:')&&seg.includes('why:'))covered++; else missing.push(id);
 }
-ok(`all 29 indicators have plain language`, covered===29, missing.join(','));
+ok(`all 30 indicators have plain language`, covered===30, missing.join(','));
 
 console.log('\n── DEEP LINKS');
 go(r,'Trends');

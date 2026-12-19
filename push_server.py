@@ -207,7 +207,6 @@ def send_due(now_utc: datetime | None = None, sender=None, force: bool = False) 
     force ignores the schedule and sends to everyone now. It deliberately does
     not stamp lastSent: a test at four in the afternoon must not swallow
     tomorrow's real briefing."""
-    import requests
     from pywebpush import WebPushException, webpush
 
     now_utc = now_utc or datetime.now(timezone.utc)
@@ -234,7 +233,7 @@ def send_due(now_utc: datetime | None = None, sender=None, force: bool = False) 
                     webpush(
                         subscription_info=sub["subscription"], data=payload,
                         vapid_private_key=private, vapid_claims={"sub": subject},
-                        ttl=int(GRACE.total_seconds()),
+                        ttl=int(GRACE.total_seconds()), timeout=10,
                     )
                 if not force:
                     today = local.date().isoformat()
@@ -243,22 +242,33 @@ def send_due(now_utc: datetime | None = None, sender=None, force: bool = False) 
                                         if sub.get("sentDate") == today else 0) + 1
                     sub["sentDate"] = today
                 sub.pop("failures", None)
+                sub.pop("lastError", None)
                 tally["sent"] += 1
             except WebPushException as e:
                 code = getattr(e.response, "status_code", 0)
                 # 404 and 410 are the push service saying this device is gone
                 # for good. Anything else may be transient; three strikes.
                 sub["failures"] = sub.get("failures", 0) + 1
+                sub["lastError"] = f"HTTP {code}" if code else f"WebPushException: {str(e)[:120]}"
                 if code in (404, 410) or sub["failures"] >= 3:
                     subs.pop(endpoint, None)
                     tally["dropped"] += 1
                 else:
                     tally["failed"] += 1
-            except (requests.RequestException, ValueError, KeyError, TypeError):
-                # A network wobble, or one corrupt record. Neither is a reason
-                # to abandon the pass and leave everyone else unsent. Anything
-                # outside this set is a bug and is allowed to crash loudly.
+            except Exception as e:
+                # A network wobble, a corrupt record, or an input shape this
+                # service didn't anticipate (prior to the /subscribe validation
+                # added alongside this). Was once narrowed to a specific tuple
+                # on the theory that anything else is a programmer bug and
+                # should crash loudly - except a malformed-but-accepted
+                # "keys" dict proved that wrong: untrusted input, not a bug,
+                # and one bad record must never cost every subscriber after
+                # it in the same pass, nor the lastSent/sentCount progress
+                # already made earlier in it (see _write below, after the
+                # loop). So: catch broadly here, and say what broke instead
+                # of swallowing it, which is what "fail visible" means.
                 sub["failures"] = sub.get("failures", 0) + 1
+                sub["lastError"] = f"{type(e).__name__}: {str(e)[:120]}"
                 tally["failed"] += 1
         _write(subs)
     return tally
@@ -270,7 +280,32 @@ def send_due(now_utc: datetime | None = None, sender=None, force: bool = False) 
 def build_app():
     from fastapi import FastAPI, HTTPException
     from fastapi.middleware.cors import CORSMiddleware
-    from pydantic import BaseModel, Field
+    from pydantic import BaseModel, Field, field_validator
+
+    def _checked_subscription(v: dict) -> dict:
+        """A real browser subscription is exactly an endpoint and two short
+        keys. Anything that doesn't match that shape either can't be sent to
+        (a malformed "keys" used to reach send_due and crash the whole pass -
+        see the broadened except above) or is someone padding the body (an
+        unbounded dict was the only unbounded field in either request model).
+        Keeping only these three fields also means nothing else a caller
+        sends is persisted to disk on their behalf."""
+        if not isinstance(v, dict):
+            raise ValueError("subscription must be an object")
+        endpoint = v.get("endpoint")
+        if not isinstance(endpoint, str) or not (1 <= len(endpoint) <= 1024):
+            raise ValueError("subscription.endpoint must be a string of 1-1024 characters")
+        keys = v.get("keys")
+        if not isinstance(keys, dict):
+            raise ValueError("subscription.keys must be an object")
+        checked_keys = {}
+        for k in ("p256dh", "auth"):
+            val = keys.get(k)
+            if not isinstance(val, str) or not (1 <= len(val) <= 256):
+                raise ValueError(f"subscription.keys.{k} must be a string of 1-256 characters")
+            checked_keys[k] = val
+        return {"endpoint": endpoint, "keys": checked_keys,
+                "expirationTime": v.get("expirationTime")}
 
     class Sub(BaseModel):
         subscription: dict
@@ -278,12 +313,28 @@ def build_app():
         days: list[int] = Field(default_factory=list, max_length=7)
         tz: str = Field(default="Africa/Nairobi", max_length=64)
 
+        @field_validator("subscription")
+        @classmethod
+        def _valid_subscription(cls, v):
+            return _checked_subscription(v)
+
     class Drop(BaseModel):
         endpoint: str = Field(max_length=1024)
+        # The old subscription's own encryption secret - never sent anywhere
+        # else by this server - doubling as proof that whoever is asking to
+        # unsubscribe is the device that subscribed, not merely someone who
+        # learned its endpoint string.
+        auth: str = Field(default="", max_length=256)
 
     class Refresh(BaseModel):
         oldEndpoint: str = Field(max_length=1024)
         subscription: dict
+        auth: str = Field(default="", max_length=256)
+
+        @field_validator("subscription")
+        @classmethod
+        def _valid_subscription(cls, v):
+            return _checked_subscription(v)
 
     app = FastAPI(title="Kenya Pulse push", docs_url=None, redoc_url=None)
     # The app is served from its own origin, so the browser will not let it
@@ -347,8 +398,19 @@ def build_app():
     def unsubscribe(d: Drop):
         with _Lock():
             subs = _read()
-            subs.pop(d.endpoint, None)
-            _write(subs)
+            prior = subs.get(d.endpoint)
+            if prior is not None:
+                # Knowing an endpoint string is not knowing the subscription:
+                # it travels in Referrers, browser sync and app bugs far more
+                # easily than the auth secret does. Deleting someone else's
+                # schedule because their endpoint leaked is still a real
+                # incident, so this is checked even though unsubscribing a
+                # device that was never subscribed stays a harmless no-op.
+                stored_auth = prior.get("subscription", {}).get("keys", {}).get("auth", "")
+                if not d.auth or d.auth != stored_auth:
+                    raise HTTPException(403, "auth does not match this subscription")
+                subs.pop(d.endpoint, None)
+                _write(subs)
         return {"ok": True}
 
     @app.post("/refresh")
@@ -360,11 +422,16 @@ def build_app():
             raise HTTPException(400, "endpoint not a known push service")
         with _Lock():
             subs = _read()
-            prior = subs.pop(r.oldEndpoint, None)
+            prior = subs.get(r.oldEndpoint)
             if prior is None:
                 raise HTTPException(404, "unknown subscription")
+            stored_auth = prior.get("subscription", {}).get("keys", {}).get("auth", "")
+            if not r.auth or r.auth != stored_auth:
+                raise HTTPException(403, "auth does not match this subscription")
+            subs.pop(r.oldEndpoint, None)
             prior["subscription"] = r.subscription
             prior.pop("failures", None)
+            prior.pop("lastError", None)
             subs[endpoint] = prior
             _write(subs)
         return {"ok": True}
@@ -446,6 +513,8 @@ def main() -> int:
             if sub.get("sentDate"):
                 print(f"    today      {sub.get('sentCount') or 0} of {MAX_PER_DAY} "
                       f"sent on {sub.get('sentDate')}")
+            if sub.get("failures"):
+                print(f"    failures   {sub['failures']}, last: {sub.get('lastError') or 'unknown'}")
             print(f"    status     {'DUE NOW' if why is None else why}")
         return 0
     if a.forget:

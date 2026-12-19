@@ -1235,5 +1235,55 @@ ok("and remembers when it last changed", "lastChange" in state)
 ok("an unchanged run on the same day is not an alarm",
    kp.watchdog({"a": 1}, state) is None)
 
+print("\n── INFRA IS A FULL REGISTER MEMBER")
+ok("infra is in REGISTER, not just the other per-indicator dicts",
+   "infra" in kp.REGISTER, list(kp.REGISTER))
+
+infra_values = {"inflation": 6.49, "infra": None}
+infra_prov = {}
+infra_state = {"lastGood": {"infra": 12.8}, "seenAt": {"infra": "2026-08-01"}}
+infra_carried = kp.carry_forward(infra_values, infra_prov, infra_state)
+ok("a failed src_serrari_bonds() run carries infra forward like every other rung",
+   infra_values.get("infra") == 12.8 and infra_prov.get("infra") == "carried",
+   (infra_values.get("infra"), infra_prov.get("infra")))
+ok("the carried infra reading is reported back so --sources/score() can flag it",
+   any(c["id"] == "infra" for c in infra_carried), infra_carried)
+
+infra_signals = kp.score({"infra": 12.8}, {"infra": "carried"}, [], infra_carried)
+infra_sig = next((s for s in infra_signals if s["id"] == "infra"), None)
+ok("infra now appears as a signal (z-score/sparkline-eligible), not silently dropped",
+   infra_sig is not None and infra_sig["group"] == "Policy", infra_signals)
+
+print("\n── get() ONLY SWAPS HEADER PROFILE ON A 403")
+_sleep_calls = []
+kp.time.sleep = lambda s: _sleep_calls.append(s)
+
+calls = []
+responses = iter([_FakeResp(403), _FakeResp(200)])
+kp.requests.get = lambda url, headers=None, timeout=None: (calls.append(headers), next(responses))[1]
+got_403 = kp.get("https://x", tries=3)
+ok("a 403 gets one retry with the other header profile, and that retry succeeds",
+   got_403.status_code == 200 and len(calls) == 2 and calls[0] != calls[1], calls)
+
+calls.clear()
+kp.requests.get = lambda url, headers=None, timeout=None: (calls.append(headers), _FakeResp(500))[1]
+try:
+    kp.get("https://x", tries=2)
+    ok("a 500 across every try raises", False)
+except RuntimeError as e:
+    ok("a 500 is not a 403, so it never swaps profile - same headers both tries",
+       len(calls) == 2 and calls[0] == calls[1], calls)
+    ok("the error names the last HTTP status seen", "500" in str(e), str(e))
+
+calls.clear()
+kp.requests.get = lambda url, headers=None, timeout=None: (calls.append(headers), (_ for _ in ()).throw(TimeoutError("timed out")))[1]
+try:
+    kp.get("https://x", tries=2)
+    ok("an exception on every try raises", False)
+except RuntimeError as e:
+    ok("a timeout is not a 403 either - same headers both tries, no doubled cost",
+       len(calls) == 2 and calls[0] == calls[1], calls)
+    ok("the error names the exception that kept happening", "timed out" in str(e), str(e))
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

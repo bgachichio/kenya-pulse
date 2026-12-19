@@ -225,10 +225,12 @@ async function pushUnsubscribe() {
     const sub = await reg.pushManager.getSubscription();
     if (!sub) return;
     /* Tell the server first: a subscription it still holds would keep firing
-       at a device that has stopped listening. */
+       at a device that has stopped listening. The auth secret proves this
+       call comes from the device that subscribed, not just anyone who has
+       seen its endpoint string. */
     await fetch(`${PUSH_API}/unsubscribe`, {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ endpoint: sub.endpoint }),
+      body: JSON.stringify({ endpoint: sub.endpoint, auth: sub.toJSON().keys?.auth || "" }),
     }).catch(() => { /* dropped below regardless */ });
     await sub.unsubscribe();
   } catch { /* nothing left to do on this device */ }
@@ -612,6 +614,13 @@ const SEED = {
       what: "The return on lending to the government for ten years.",
       why: "Long money prices long risk. Compared against the US ten-year it shows what the world charges Kenya for the privilege of borrowing.",
       note: "Against a US 10-year at 4.63%, a spread of 882bp." },
+
+    { id: "infra", label: "Infrastructure bond", group: "Policy", unit: "%", dir: 0,
+      value: 12.8, prior: 12.8, priorLabel: "last auction", asOf: "2026-08-01", src: "Serrari",
+      hist: [12.9,12.85,12.8,12.8,12.8,12.8],
+      what: "The return on an infrastructure bond, a Treasury bond ring-fenced for a named government project.",
+      why: "It carries the same government backing as any other bond, plus a tax exemption, so it is the one rung on the ladder a reader can compare gross-for-gross against everything taxed below it.",
+      note: "Tax-exempt - compare it to net, not gross, yields elsewhere." },
 
     { id: "inflation", label: "Headline inflation", group: "Prices", unit: "%", dir: -1,
       value: 6.49, prior: 6.4, priorLabel: "June", asOf: "Jul 2026", src: "CBK",
@@ -1200,8 +1209,6 @@ const TimelineRow = ({ c, n, last, tone, label, value, meta, statusText, statusC
 =========================================================================== */
 export default function KenyaPulse() {
   const [cfg, setCfg] = useState(() => ({
-    theme: uiPref("ui.theme", ["system", "light", "dark"], "system"),
-    size: uiPref("ui.fontScale", ["compact", "default", "large", "xlarge"], "default"),
     autoSync: true,
     pinned: ["inflation", "cbr", "tbill", "debt_gdp"], showBands: true,
     compact: false, taxBill: 15, taxMmf: 15, taxBond: 10,
@@ -1378,8 +1385,12 @@ export default function KenyaPulse() {
       : id.startsWith("mmf") ? cfg.taxMmf / 100 : cfg.taxBill / 100;
     return data.ladder.map(r => {
       const t = rate(r.id), net = r.gross * (1 - t), real = net - infl;
+      /* Capped the same way the collector caps it: past 100 years the figure
+         is arithmetically correct and communicates nothing a reader would
+         act on beyond what "real" already says on its own. */
+      const dy = real > 0.05 ? +(72 / real).toFixed(1) : null;
       return { ...r, taxPct: Math.round(t * 100), net: +net.toFixed(2), real: +real.toFixed(2),
-        doublingYears: real > 0.05 ? +(72 / real).toFixed(1) : null };
+        doublingYears: dy && dy < 100 ? dy : null };
     }).sort((a, b) => b.real - a.real);
   }, [data.ladder, inflationRate, cfg.taxBill, cfg.taxMmf, cfg.taxBond]);
 
@@ -1467,12 +1478,11 @@ export default function KenyaPulse() {
     };
     recheck();
     const onShow = () => { if (!document.hidden) recheck(); };
-    document.addEventListener && document.addEventListener("visibilitychange", onShow);
+    if (document.addEventListener) document.addEventListener("visibilitychange", onShow);
     return () => {
       live = false;
-      document.removeEventListener && document.removeEventListener("visibilitychange", onShow);
+      if (document.removeEventListener) document.removeEventListener("visibilitychange", onShow);
     };
-    /* eslint-disable-next-line */
   }, []);
 
   /* Escape closes the sheet. Without it the only way out is the button, which
@@ -2697,6 +2707,36 @@ function feedDate(id, feed, fallback) {
   return d;
 }
 
+/* Rows below are rendered with r.gross.toFixed(2) and friends with no
+   optional-chaining anywhere - that is deliberate, the rest of this file
+   trusts a ladder row the same way it trusts any other object literal in its
+   own source. A live feed is not that trusted: it is parsed JSON from a box
+   this app does not control, and a shape it doesn't expect must not reach
+   that render path. Filtering here, once, is cheaper than guarding every
+   .toFixed() call downstream, and it fails the row out rather than the tab. */
+function validLadderRows(arr) {
+  if (!Array.isArray(arr)) return null;
+  const rows = arr.filter(r => r && typeof r.id === "string" && typeof r.label === "string"
+    && Number.isFinite(r.gross) && Number.isFinite(r.net) && Number.isFinite(r.real));
+  return rows.length ? rows : null;
+}
+
+/* Same reasoning for breaks: an unvalidated normalLo/normalHi/value does not
+   crash (the marker's left: calc(NaN% - 3px) just fails to apply), but a
+   silently blank marker is still a wrong row shown as if it were a real one. */
+function validBreakRows(arr) {
+  if (!Array.isArray(arr)) return null;
+  const rows = arr.filter(b => b && typeof b.name === "string"
+    && Number.isFinite(b.value) && Number.isFinite(b.normalLo) && Number.isFinite(b.normalHi));
+  return rows.length ? rows : null;
+}
+
+function validLabelledRows(arr) {
+  if (!Array.isArray(arr)) return null;
+  const rows = arr.filter(r => r && typeof r.id === "string" && typeof r.label === "string");
+  return rows.length ? rows : null;
+}
+
 function mergeFeed(seed, feed) {
   if (!feed || typeof feed !== "object" || !Array.isArray(feed.signals)) return seed;
   const live = Object.fromEntries(feed.signals.map(s => [s.id, s]));
@@ -2742,10 +2782,10 @@ function mergeFeed(seed, feed) {
   });
   return { ...seed, indicators: [...indicators, ...extra],
     asOf: feed.asOf || seed.asOf, source: "live",
-    ladder: Array.isArray(feed.ladder) && feed.ladder.length ? feed.ladder : seed.ladder,
-    chain: Array.isArray(feed.chain) && feed.chain.length ? feed.chain : seed.chain,
-    leading: Array.isArray(feed.leading) && feed.leading.length ? feed.leading : seed.leading,
-    breaks: Array.isArray(feed.breaks) && feed.breaks.length ? feed.breaks : seed.breaks,
+    ladder: validLadderRows(feed.ladder) || seed.ladder,
+    chain: validLabelledRows(feed.chain) || seed.chain,
+    leading: validLabelledRows(feed.leading) || seed.leading,
+    breaks: validBreakRows(feed.breaks) || seed.breaks,
     call: feed.call || seed.call,
     disagreements: Array.isArray(feed.disagreements) && feed.disagreements.length
       ? feed.disagreements.map(d => ({ ...d, why: d.why || "Sources report different vintages." }))
