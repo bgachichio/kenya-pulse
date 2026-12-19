@@ -683,8 +683,14 @@ curl -s https://gachichio.org/pulse/push/health
 
 ## C5 · Send on a schedule
 
+**The push service runs as `kpulse` (C3's unit), same as the collector (A1), so
+the cron entry has to live in `kpulse`'s crontab, not yours** - a plain
+`crontab -l | ... | crontab -` writes to `bgkaranja`'s own crontab and the job
+never runs as the right user. And cron gives every job an empty `$HOME`, so `~`
+inside the entry itself resolves unpredictably - spell out the absolute path:
+
 ```bash
-ssh $K $V "crontab -l | { cat; echo '*/5 * * * * cd ~/kenya-pulse && set -a && . ~/secrets/kenya-pulse-push.env && set +a && ~/kenya-pulse/.venv-push/bin/python push_server.py --send-due >> ~/push.log 2>&1'; } | crontab -"
+ssh $K $V "sudo crontab -u kpulse -l 2>/dev/null | { cat; echo '*/5 * * * * cd /home/bgkaranja/kenya-pulse && set -a && . /home/bgkaranja/secrets/kenya-pulse-push.env && set +a && /home/bgkaranja/kenya-pulse/.venv-push/bin/python push_server.py --send-due >> /home/bgkaranja/kenya-pulse/push.log 2>&1'; } | sudo crontab -u kpulse -"
 ```
 
 Every five minutes it checks each subscription against **that device's own**
@@ -695,7 +701,7 @@ to at most once a day. A briefing more than three hours late is dropped rather
 than buzzing a phone at bedtime about this morning.
 
 ```bash
-ssh $K $V "cd ~/kenya-pulse && set -a && . ~/secrets/kenya-pulse-push.env && set +a && .venv-push/bin/python push_server.py --send-due"
+ssh $K $V "sudo -u kpulse bash -c 'cd /home/bgkaranja/kenya-pulse && set -a && . /home/bgkaranja/secrets/kenya-pulse-push.env && set +a && .venv-push/bin/python push_server.py --send-due'"
 ```
 
 **You should see** `{"sent": 0, "failed": 0, "dropped": 0, "skipped": 0}` before
@@ -706,10 +712,12 @@ anyone has subscribed.
 The one part no test on a build machine can do, and the only evidence that the
 whole chain (device, Google or Apple, this VM) actually carries a message.
 `--test-send` fires immediately, ignoring the schedule, and deliberately does
-not consume the day's real send:
+not consume the day's real send. It needs the same `sudo -u kpulse` as C5 - run
+it as plain `bgkaranja` and it dies with `PermissionError` on
+`push-subscriptions.lock`, which is `kpulse`-owned (found 2026-12-19):
 
 ```bash
-ssh $K $V "cd ~/kenya-pulse && set -a && . ~/secrets/kenya-pulse-push.env && set +a && .venv-push/bin/python push_server.py --test-send"
+ssh $K $V "sudo -u kpulse bash -c 'cd /home/bgkaranja/kenya-pulse && set -a && . /home/bgkaranja/secrets/kenya-pulse-push.env && set +a && .venv-push/bin/python push_server.py --test-send'"
 ```
 
 Ten minutes, both handsets.
@@ -720,7 +728,7 @@ Ten minutes, both handsets.
 |---|---|
 | Open the app, Settings → Daily briefing → on | The browser asks; allow it |
 | | The line "Scheduled. It arrives whether the app is open or not." |
-| `ssh $V "cd ~/kenya-pulse && .venv-push/bin/python push_server.py --list"` | one subscription, your time and days |
+| `ssh $K $V "sudo -u kpulse bash -c 'cd /home/bgkaranja/kenya-pulse && .venv-push/bin/python push_server.py --list'"` | one subscription, your time and days |
 | Set the time to two minutes ahead, **close the app entirely** (swipe it away) | |
 | Wait for the cron pass, or run `--send-due` by hand | The notification arrives with the app closed |
 | Tap it | The app opens on the **Edge** tab, at the briefing |
@@ -749,7 +757,7 @@ notifications and nothing else:
 
 ```bash
 ssh $K $V "sudo systemctl stop kenya-pulse-push"     # API down, app unaffected
-ssh $K $V "crontab -l | grep -v send-due | crontab -" # stop sending
+ssh $K $V "sudo crontab -u kpulse -l | grep -v send-due | sudo crontab -u kpulse -" # stop sending
 ```
 
 Subscriptions survive in `~/kenya-pulse/push-subscriptions.json` (mode 600).
@@ -762,8 +770,8 @@ To clear every stored schedule and begin again; the store is one file, so
 this is one command:
 
 ```bash
-ssh $K $V "cd ~/kenya-pulse && .venv-push/bin/python push_server.py --forget ''"
-ssh $K $V "cd ~/kenya-pulse && .venv-push/bin/python push_server.py --why"
+ssh $K $V "sudo -u kpulse bash -c 'cd /home/bgkaranja/kenya-pulse && .venv-push/bin/python push_server.py --forget \"\"'"
+ssh $K $V "sudo -u kpulse bash -c 'cd /home/bgkaranja/kenya-pulse && .venv-push/bin/python push_server.py --why'"
 ```
 
 `--forget ''` matches every endpoint. Expect `Nothing is subscribed`. Each
@@ -774,7 +782,7 @@ To drop one device rather than all, give it a fragment of its endpoint from
 `--why`:
 
 ```bash
-ssh $K $V "cd ~/kenya-pulse && .venv-push/bin/python push_server.py --forget 5Xc_15p2"
+ssh $K $V "sudo -u kpulse bash -c 'cd /home/bgkaranja/kenya-pulse && .venv-push/bin/python push_server.py --forget 5Xc_15p2'"
 ```
 
 ## C9 · What it costs
@@ -795,11 +803,11 @@ minutes saying "nothing happened" is a file that grows for ever and tells you
 nothing, so `--send-due` prints only when it sent, failed or dropped. Ask
 `--why` for the current state instead.
 
-## C8 · Living with it
+## C10 · Living with it
 
 ```bash
-ssh $K $V "cd ~/kenya-pulse && .venv-push/bin/python push_server.py --list"      # who is subscribed, and when
-ssh $K $V "tail -20 ~/push.log"                # what each pass did
+ssh $K $V "sudo -u kpulse bash -c 'cd /home/bgkaranja/kenya-pulse && .venv-push/bin/python push_server.py --list'"      # who is subscribed, and when
+ssh $K $V "tail -20 ~/kenya-pulse/push.log"                # what each pass did
 ```
 
 A device that has uninstalled the app answers `410 Gone`; the sender drops it on
