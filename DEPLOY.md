@@ -419,7 +419,9 @@ npm run build
 ```
 
 **You should see** `on origin/main: <the commit you expect to ship>`, then
-`PWA v1.3.0` with `dist/sw.js` and `dist/manifest.webmanifest`. `wc -l
+a `PWA v<version>` banner (whatever `vite-plugin-pwa` is pinned to - the
+number itself is not worth checking, only that it prints) with `dist/sw.js`
+and `dist/manifest.webmanifest`. `wc -l
 src/App.jsx` is not worth checking - it changes every edit, so a fixed number
 here goes stale by definition and did exactly that the last time this file
 named one.
