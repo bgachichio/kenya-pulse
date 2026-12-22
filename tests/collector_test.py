@@ -1228,6 +1228,22 @@ ok("a send Telegram rejects retries once, in plain text with the tags stripped",
 
 kp.DRY = True
 
+print("\n── A MONDAY DOUBLE-RUN DOES NOT DOUBLE-SEND")
+dedup_state = {}
+ok("the first send of the day goes out",
+   kp.already_sent_today("same alert text", dedup_state, "2026-12-21") is False)
+ok("and is remembered for that date",
+   dedup_state.get("lastNotify", {}).get("date") == "2026-12-21")
+ok("a second run the same day with identical text (e.g. --fast at 15:20, "
+   "then the Monday full run at 15:40, same stale-rate alert both times) "
+   "is recognised as already sent",
+   kp.already_sent_today("same alert text", dedup_state, "2026-12-21") is True)
+ok("but different text the same day - a value actually changed between "
+   "the two passes - still notifies",
+   kp.already_sent_today("different alert text", dedup_state, "2026-12-21") is False)
+ok("and the same text the next day notifies again",
+   kp.already_sent_today("same alert text", dedup_state, "2026-12-22") is False)
+
 print("\n── THE WATCHDOG STILL GUARDS SILENCE")
 state = {}
 ok("a first run records the shape", kp.watchdog({"a": 1}, state) is None)

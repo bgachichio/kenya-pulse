@@ -31,7 +31,7 @@ renderer and this file stays the single place logic can be wrong:
 Author: Brian Gachichio · gachichio.org
 """
 
-import csv, gzip, io, json, os, re, shutil, statistics as st, sys, time
+import csv, gzip, hashlib, io, json, os, re, shutil, statistics as st, sys, time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 
@@ -2293,6 +2293,21 @@ def watchdog(values, state):
 SHEET_URL = os.environ.get("KP_SHEET_URL", "").strip()
 
 
+def already_sent_today(text, state, asof):
+    """Mondays run --fast at 15:20 UTC and the full weekly pass at 15:40. A
+    stale-rate alert that has sat unrefreshed for days trips both, so without
+    this the same message reaches Telegram twice, 20 minutes apart. Compare
+    against what was actually sent today, not the run type, so a second run
+    with something genuinely new - a value that changed between the two
+    passes - still notifies."""
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    last = state.get("lastNotify") or {}
+    if last.get("date") == asof and last.get("digest") == digest:
+        return True
+    state["lastNotify"] = {"date": asof, "digest": digest}
+    return False
+
+
 def notify(text):
     """HTML parse mode for the bold section labels in briefing(); Telegram
     rejects the whole message on malformed markup, so a bad send falls back
@@ -2478,7 +2493,6 @@ def main():
     _atomic_write_json(OUT, payload, separators=(",", ":"))
     if spine:
         _atomic_write_json(SPINE, spine, separators=(",", ":"))
-    _atomic_write_json(STATE, state, mode=0o600)
     with open(LOG, "a") as f:
         f.write(json.dumps({"asOf": asof, "run": "fast" if FAST else "full",
                             "values": {k: round(v, 4) for k, v in values.items()},
@@ -2518,9 +2532,19 @@ def main():
     if fb_line:
         alerts.append(fb_line)
     if alerts:
-        notify("\n".join(alerts) + "\n\n" + payload["briefing"])
+        text = "\n".join(alerts) + "\n\n" + payload["briefing"]
     elif not FAST or any(s["anomaly"] for s in signals):
-        notify(payload["briefing"])
+        text = payload["briefing"]
+    else:
+        text = None
+
+    if text is not None:
+        if already_sent_today(text, state, asof):
+            log("  telegram skipped: identical to a message already sent today")
+        else:
+            notify(text)
+
+    _atomic_write_json(STATE, state, mode=0o600)
 
 
 if __name__ == "__main__":
