@@ -72,6 +72,10 @@ and rollback.
 - `manual.json` (copy `manual.example.json`) holds up to three typed figures:
   NPLs, debt/GDP, current account. All optional; NPLs falls back to an annual
   World Bank source when it goes stale.
+- `kesonia` and `tbill` can also be typed there while CBK's site refuses the VM.
+  Each needs a past `asOf`. A live reading always wins, an older typed figure
+  never replaces a newer one, and the stale alert returns once `asOf` is more
+  than 5 days old for KESONIA or 12 for the 91-day bill.
 - Where two sources disagree, **nothing is averaged**: one figure is kept, the
   other shown beside it in the app with the reason.
 - If a source fails, the last good reading is carried forward and labelled

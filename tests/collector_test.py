@@ -1228,6 +1228,46 @@ ok("a send Telegram rejects retries once, in plain text with the tags stripped",
 
 kp.DRY = True
 
+print("\n── A TYPED STAND-IN FOR A BLOCKED SOURCE KEEPS ITS REAL AGE")
+# CBK's firewall refuses the VM, so KESONIA and the 91-day bill can be typed.
+# Left in the ordinary typed lane they would count as seen today on every run
+# and could never go stale, silencing the alert for good.
+def _ago(n):
+    return (kp.datetime.now(kp.timezone.utc).date() - _td(days=n)).isoformat()
+
+def _standin(asof, seen, live=None, value=8.7515):
+    vals = {"kesonia": value, "npl": 13.9}
+    dates = {"npl": "2026-09-30"}
+    if asof is not None:
+        dates["kesonia"] = asof
+    standins = kp.take_standins(vals, dates)
+    values, prov = ({"kesonia": live}, {"kesonia": "cbk"}) if live else ({}, {})
+    state = {"lastGood": {"kesonia": 8.7507}, "seenAt": {"kesonia": seen}}
+    carried = kp.carry_forward(values, prov, state, standins)
+    row = next((c for c in carried if c["id"] == "kesonia"), None)
+    return values, prov, state, row, vals, dates
+
+values, prov, state, row, vals, dates = _standin(_ago(1), _ago(20))
+ok("a newer typed figure replaces an older carried one",
+   values["kesonia"] == 8.7515 and prov["kesonia"] == "manual", str(values))
+ok("and clears the stale flag", row["stale"] is False and row["ageDays"] == 1, str(row))
+ok("it is aged from its published date, not from today",
+   state["seenAt"]["kesonia"] == _ago(1), str(state))
+ok("stand-ins leave the ordinary typed lane, which keeps everything else",
+   vals == {"npl": 13.9} and dates == {"npl": "2026-09-30"}, str(vals))
+values, prov, state, row, *_ = _standin(_ago(9), _ago(20))
+ok("a typed figure past the cadence still raises the alert",
+   row["stale"] is True and row["ageDays"] == 9, str(row))
+values, prov, state, row, *_ = _standin(_ago(9), _ago(2))
+ok("an older typed figure never replaces a newer live reading",
+   values["kesonia"] == 8.7507 and prov["kesonia"] == "carried", str(values))
+values, prov, state, row, *_ = _standin(_ago(1), _ago(20), live=8.76)
+ok("a live reading always wins", values["kesonia"] == 8.76 and row is None, str(values))
+for bad in (None, "yesterday", _ago(-3)):
+    values, prov, state, row, *_ = _standin(bad, _ago(20))
+    ok(f"a stand-in dated {bad!r} is refused, and the alert stays",
+       values["kesonia"] == 8.7507 and row["stale"] is True, str(row))
+
 print("\n── A MONDAY DOUBLE-RUN DOES NOT DOUBLE-SEND")
 dedup_state = {}
 ok("the first send of the day goes out",

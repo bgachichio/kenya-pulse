@@ -1228,22 +1228,59 @@ def load_state():
     return {"lastGood": {}, "seenAt": {}}
 
 
-def carry_forward(values, prov, state):
+# CBK is the only source for the first and the best for the second, and its
+# firewall refuses the VM. Both may be typed while that lasts.
+STANDINS = ("kesonia", "tbill")
+
+
+def take_standins(man_vals, man_dates):
+    """Lift the typed stand-ins out of the ordinary typed lane, dated.
+
+    Left there they would reach reconcile() as a live reading, count as seen
+    today on every run, and never go stale however old they got. One with no
+    usable date, or a future one, is refused for the same reason.
+    """
+    today = datetime.now(timezone.utc).date()
+    out = {}
+    for k in STANDINS:
+        v, d = man_vals.pop(k, None), man_dates.pop(k, None)
+        if v is None:
+            continue
+        try:
+            when = datetime.fromisoformat(str(d)[:10]).date()
+        except ValueError:
+            when = None
+        if when is None or when > today:
+            log(f"    typed {k} ignored: it needs a past asOf date, got {d!r}")
+            continue
+        out[k] = (v, when.isoformat())
+    return out
+
+
+def carry_forward(values, prov, state, standins=None):
     """A source going down must never blank an indicator. Carry the last good
-    reading and label its age. A gap in a chart is a lie."""
+    reading and label its age. A gap in a chart is a lie.
+
+    A typed stand-in replaces the carried reading only when it is at least as
+    recent, and is aged from the day it was published."""
     today = datetime.now(timezone.utc).date()
     carried = []
+    standins = standins or {}
     for ind, (label, group, unit, direction, freq) in REGISTER.items():
         if values.get(ind) is not None:
             state["lastGood"][ind] = values[ind]
             state["seenAt"][ind] = today.isoformat()
             continue
+        source = "carried"
+        if ind in standins and standins[ind][1] >= (state["seenAt"].get(ind) or ""):
+            state["lastGood"][ind], state["seenAt"][ind] = standins[ind]
+            source = "manual"
         lg = state["lastGood"].get(ind)
         if lg is None:
             continue
         seen = state["seenAt"].get(ind)
         age = (today - datetime.fromisoformat(seen).date()).days if seen else 999
-        values[ind], prov[ind] = lg, "carried"
+        values[ind], prov[ind] = lg, source
         carried.append({"id": ind, "label": label, "ageDays": age,
                         "stale": age > STALE_DAYS.get(freq, 60)})
     return carried
@@ -2398,12 +2435,19 @@ def main():
     man_vals.update(sheet_vals)
     man_dates.update(sheet_dates)
     man_dates.update(by_source.get("serrari", {}).get("_asOf", {}))
+    standins = take_standins(man_vals, man_dates)
     by_source["manual"] = man_vals
     fresh = freshness(by_source, man_dates)
 
     values, prov, disagree = reconcile(by_source)
     state = load_state()
-    carried = carry_forward(values, prov, state)
+    carried = carry_forward(values, prov, state, standins)
+    for c in carried:
+        # Date the reading in the app. "stale" stays off here because the
+        # carried alert already names it, and naming it twice is noise.
+        if prov[c["id"]] == "manual":
+            fresh[c["id"]] = {"asOf": standins[c["id"]][1], "ageDays": c["ageDays"],
+                              "stale": False, "why": "typed stand-in"}
     hist = read_log()
     fallbacks = apply_fallbacks(values, prov, fresh, spine) if spine else []
     if fallbacks:
