@@ -36,6 +36,18 @@ STORE = Path(os.environ.get("KP_PUSH_STORE", HERE / "push-subscriptions.json"))
 LOCK = STORE.with_suffix(".lock")
 DATA = Path(os.environ.get("KP_DATA_JSON", HERE / "public" / "data.json"))
 
+
+def _release() -> str:
+    """Which package this process was started from. The updater asks /health
+    for it, because "something answered" is not "the new version answered"."""
+    try:
+        return (HERE / "RELEASE").read_text().strip()
+    except OSError:
+        return "source"
+
+
+RELEASE = _release()
+
 # A briefing three hours late is still breakfast reading. One twelve hours late
 # is a phone buzzing at bedtime about this morning, so the send is dropped.
 GRACE = timedelta(hours=3)
@@ -351,7 +363,7 @@ def build_app():
     @app.get("/health")
     def health():
         with _Lock():
-            return {"ok": True, "subscriptions": len(_read())}
+            return {"ok": True, "subscriptions": len(_read()), "release": RELEASE}
 
     @app.get("/key")
     def key():

@@ -1,0 +1,50 @@
+# Instances: fast (daily), full (weekly), compact (monthly).
+[Unit]
+Description=Kenya Pulse collector (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=kpulse
+Group=kpulse
+WorkingDirectory=/home/bgkaranja/kenya-pulse
+Environment=PYTHONPATH=/opt/kenya-pulse/current/vendor PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+Environment=KP_HOME=/home/bgkaranja/kenya-pulse
+Environment=KP_PUSH_STORE=/home/bgkaranja/kenya-pulse/push-subscriptions.json
+Environment=KP_DATA_JSON=/home/bgkaranja/kenya-pulse/public/data.json
+EnvironmentFile=/home/bgkaranja/secrets/kenya-pulse.env
+# One at a time: after downtime, missed runs can all fire together at boot.
+ExecStart=/usr/bin/flock -w 900 /home/bgkaranja/kenya-pulse/.collect.lock /usr/bin/python3 /opt/kenya-pulse/current/kenya_pulse.py --%i
+TimeoutStartSec=1800
+MemoryHigh=200M
+MemoryMax=260M
+CPUQuota=50%
+TasksMax=32
+LimitNOFILE=1024
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+# Nothing else under /home exists for this process: not the secrets, not the bots.
+ProtectHome=tmpfs
+BindPaths=/home/bgkaranja/kenya-pulse
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+LockPersonality=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources

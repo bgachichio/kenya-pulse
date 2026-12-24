@@ -30,7 +30,8 @@ SRC="$HOME/kenya-pulse-src"
 
 # The collector runs as kpulse, from a fixed directory, with an environment file
 # sourced first. Retyping that is how it goes subtly wrong, so: kp --sources
-kp() { ssh $K $V "sudo -u kpulse bash -c 'cd /home/bgkaranja/kenya-pulse && set -a && . /home/bgkaranja/secrets/kenya-pulse.env && set +a && /usr/bin/python3 kenya_pulse.py $*'"; }
+# After Part D the code lives in /opt/kenya-pulse; the helper runs whichever is installed.
+kp() { ssh $K $V "sudo -u kpulse bash -c 'cd /home/bgkaranja/kenya-pulse && c=. && if [ -e /opt/kenya-pulse/current ]; then c=/opt/kenya-pulse/current; fi && set -a && . /home/bgkaranja/secrets/kenya-pulse.env && KP_HOME=/home/bgkaranja/kenya-pulse && PYTHONPATH=\$c/vendor && PYTHONDONTWRITEBYTECODE=1 && set +a && /usr/bin/python3 \$c/kenya_pulse.py $*'"; }
 ENV
 . ~/.kenya-pulse-env
 echo "V=$V"; echo "SRC=$SRC"; ssh $K $V "echo reachable"
@@ -180,9 +181,16 @@ ssh $K $V "sudo chown -R kpulse:kpulse ~/kenya-pulse && \
 ssh $K $V "cp ~/kenya-pulse/manual.example.json ~/kenya-pulse/manual.json && nano ~/kenya-pulse/manual.json"
 ```
 
-Three keys: `npl`, `debt_gdp`, `cab`. Correct the values and dates. All three
-are optional: leave the file empty and NPLs falls back to an annual World
-Bank source; `debt_gdp` and `cab` fall back to IMF annual figures.
+**You should rarely need this.** Since 24-12-2026 bad loans, the current
+account and the three Treasury bills come from Cytonn's weekly report whenever
+CBK does not answer, and the policy rate, KESONIA, inflation and lending come
+from Trading Economics. A typed figure wins only while its date is the same or
+newer; once it is overdue it gives way by itself, so an old one does no harm.
+
+Still worth typing, if you want them fresher than the automatic stand-in:
+`debt_gdp` (otherwise the IMF's annual figure), and `discount`, `savings` and
+`deposit` while CBK refuses the VM (otherwise the last reading, with its age).
+Every one needs a past `asOf` date.
 
 ## A3 · Check every source
 
@@ -816,11 +824,84 @@ tending.
 
 ---
 
+# PART D · Move the code into one package that updates itself
+
+**What changes.** The code and the schedule move to `/opt/kenya-pulse` and
+systemd. After that, a push to `main` that passes every test, including a full
+install and rollback on a stand-in VM, is live within the hour or so. Nothing is
+built on the VM or the laptop.
+
+**What does not change.** The readings, subscribers, typed figures and secrets
+stay where they are. So do Caddy, port 8100, every public address, and the app
+on Vercel.
+
+## D1 · Before
+
+Deploy the current collector first (A1), so that the version you can go back to
+is a good one. Then check that a package is waiting:
+
+```bash
+curl -sL https://github.com/bgachichio/kenya-pulse/releases/latest/download/manifest.json
+```
+
+**You should see** a `run` number, and a `sha` that matches
+`git -C $SRC rev-parse HEAD`.
+
+## D2 · Install
+
+```bash
+cd $SRC && ssh $K $V "rm -rf ~/kp-deploy" && scp -rq $K deploy $V:kp-deploy
+ssh -t $K $V "sudo bash ~/kp-deploy/install.sh install"
+```
+
+It checks first and changes nothing if a check fails. If anything goes wrong
+after that, a dropped connection included, it puts the old service and crontab
+back by itself. The push API is away for about two seconds.
+
+**You should see** `installed <run>-<sha> with N subscriber(s)`, the same N as
+before, and five timers. Then replace the `kp` helper and look at the sources:
+
+```bash
+rm ~/.kenya-pulse-env      # then run the block in section 0 again
+kp --sources
+```
+
+## D3 · Look at it, stop it, go back
+
+```bash
+ssh $K $V "sudo /usr/local/lib/kenya-pulse/install.sh status"      # release, health, feed, timers
+ssh $K $V "sudo journalctl -u kenya-pulse-update -n 20 --no-pager" # what the updater did
+ssh $K $V "sudo touch /opt/kenya-pulse/HOLD"                       # stop updates; remove the file to resume
+ssh $K $V "sudo /usr/local/lib/kenya-pulse/install.sh rollback"    # the old unit and cron lines, seconds
+ssh $K $V "sudo /usr/local/lib/kenya-pulse/install.sh uninstall"   # the same, and removes the package
+```
+
+To undo one bad change, revert it on `main`: the next package replaces it. A
+package that does not start is refused by itself, and the one before it keeps
+serving.
+
+## D4 · What it guards against, and what it does not
+
+| If this happens | Then |
+|---|---|
+| A package will not load or start | The updater returns to the last good one, never tries it again, and the unit fails, which vmwatch reports |
+| GitHub is away | Nothing for a day, then the unit fails and vmwatch reports it |
+| The VM restarts half way | The next run finishes the switch |
+| The collector is broken into through a page it reads | It can write only its own data folder. It cannot change the code, see the secrets folder or the rest of `/home`, or use more than 260 MB |
+| The updater is broken into | It can change Kenya Pulse's code, and can read neither subscribers nor secrets |
+| **Your GitHub account is taken over** | **The attacker's code runs on the VM as `kpulse`, inside those same limits, within the hour.** Two-factor on GitHub is the control |
+
+`deploy/update.py`, `deploy/install.sh` and the unit files are put in place by
+root, once, and do not update themselves. After changing one of them, run
+`rollback`, then D2 again.
+
+---
+
 # Living with it
 
-- **Most weeks, nothing.** Cron runs on the 1st and 16th; Telegram speaks when
-  something moves or a rate goes stale.
-- **Optionally monthly:** five figures in `manual.json`.
+- **Most weeks, nothing.** It collects daily, in full on Mondays; Telegram speaks
+  when something moves or a figure is overdue, once, then weekly.
+- **Optionally:** debt to GDP in `manual.json` (A2).
 - **Watch the relationships.** All six read *judged* today. After 24 logged runs
   they become *measured*, computed from what this system has actually seen.
 

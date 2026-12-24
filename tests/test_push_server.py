@@ -34,7 +34,7 @@ class PushServer(unittest.TestCase):
         before = self.c.get("/health").json()["subscriptions"]
         self.assertEqual(self.c.post("/subscribe", json=GOOD).status_code, 200)
         r = self.c.get("/health"); self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json(), {"ok": True, "subscriptions": before + 1})
+        self.assertEqual(r.json(), {"ok": True, "subscriptions": before + 1, "release": "source"})
 
     def test_key_route(self):
         r = self.c.get("/key"); self.assertEqual((r.status_code, r.json()), (200, {"key": "TESTKEY"}))

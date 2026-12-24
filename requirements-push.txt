@@ -28,3 +28,17 @@ opentelemetry-api==1.45.3
 pycparser==3.12
 pydantic-core==2.50.5
 typing-inspection==0.4.5
+# transitive, pinned 2026-12-24: the VM package is built from these files alone, and the build stops on anything unpinned
+aiohappyeyeballs==2.7.1
+aiosignal==1.4.0
+annotated-types==0.8.0
+attrs==26.1.0
+cffi==2.1.1
+charset-normalizer==3.5.3
+frozenlist==1.8.0
+h11==0.16.0
+http-ece==1.2.3
+idna==3.22
+propcache==0.5.4
+typing-extensions==4.16.0
+yarl==1.25.1

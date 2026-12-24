@@ -1,0 +1,9 @@
+[Unit]
+Description=Kenya Pulse: check every five minutes for briefings that are due
+
+[Timer]
+OnCalendar=*:0/5
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

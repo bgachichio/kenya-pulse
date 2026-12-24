@@ -1,0 +1,10 @@
+[Unit]
+Description=Kenya Pulse: look for a new package every hour
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

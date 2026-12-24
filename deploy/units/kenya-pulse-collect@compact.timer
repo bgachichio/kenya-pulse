@@ -1,0 +1,10 @@
+[Unit]
+Description=Kenya Pulse collector: monthly log roll-up
+
+[Timer]
+OnCalendar=*-*-01 03:05:00 UTC
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

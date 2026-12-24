@@ -1,0 +1,10 @@
+[Unit]
+Description=Kenya Pulse collector: daily quick pass
+
+[Timer]
+OnCalendar=*-*-* 15:20:00 UTC
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

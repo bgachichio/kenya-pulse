@@ -1,0 +1,10 @@
+[Unit]
+Description=Kenya Pulse collector: weekly full pass
+
+[Timer]
+OnCalendar=Mon *-*-* 15:40:00 UTC
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

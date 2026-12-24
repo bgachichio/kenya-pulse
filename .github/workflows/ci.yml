@@ -1,6 +1,8 @@
 # ci.yml - the collector tests, the push API tests and the app build, on every pull request and every push to main.
 # Dependabot's weekly pull requests (see dependabot.yml) go through the same gate, so a dependency update that breaks
 # the push API or the app fails here before anyone merges it. Actions are pinned to commit SHAs (developer §8.3).
+# A push to main that passes everything, the rehearsal on a stand-in VM included, is published as a release, which the
+# VM fetches within the hour (deploy/update.py). Nothing here can reach the VM, and no key to it is stored here.
 # Checked by aiOS/Evals/check_workflow.py in the vault.
 name: ci
 
@@ -13,7 +15,7 @@ permissions: {}
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   collector:
@@ -86,3 +88,58 @@ jobs:
           npm ci --no-audit --no-fund
           for f in verify persist storage2 mobile trends share v4 ui e2e notify \
                    interact coherence errorboundary; do node "$f.js"; done
+
+  package:
+    # No write access here: this job runs third-party code (pip, a container), the next one does not.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: build the VM package
+        run: bash deploy/package.sh out "$GITHUB_RUN_NUMBER" "$GITHUB_SHA"
+      - name: install, update, break, roll back and uninstall it on a stand-in VM
+        run: bash tests/vm/rehearse.sh out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: out/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [collector, push-server, app, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: out
+      - name: publish the package that was rehearsed
+        run: |
+          file=$(jq -r .file out/manifest.json)
+          echo "$(jq -r .sha256 out/manifest.json)  out/$file" | sha256sum -c
+          label=${file#kenya-pulse-}; label=${label%.tar.gz}
+          newest=$(gh release list --limit 100 --json tagName --jq '[.[].tagName | select(test("^[0-9]+-[0-9a-f]{7}$")) | split("-")[0] | tonumber] | max // 0')
+          if [ "$newest" -gt "${label%%-*}" ]; then echo "::error::release $newest is newer; push again instead of re-running an old build"; exit 1; fi
+          gh release delete "$label" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$label" --draft --target "$GITHUB_SHA" --title "$label" --notes "Built and rehearsed by run $GITHUB_RUN_ID." "out/$file" out/manifest.json
+          gh release edit "$label" --draft=false --latest
+      - name: keep the last ten
+        run: |
+          gh release list --limit 100 --json tagName --jq '[.[] | select(.tagName | test("^[0-9]+-[0-9a-f]{7}$"))][10:][].tagName' | while read -r old; do
+            gh release delete "$old" --yes --cleanup-tag
+          done

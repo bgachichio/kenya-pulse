@@ -1,0 +1,49 @@
+[Unit]
+Description=Kenya Pulse push API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=kpulse
+Group=kpulse
+WorkingDirectory=/home/bgkaranja/kenya-pulse
+Environment=PYTHONPATH=/opt/kenya-pulse/current/vendor PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+Environment=KP_HOME=/home/bgkaranja/kenya-pulse
+Environment=KP_PUSH_STORE=/home/bgkaranja/kenya-pulse/push-subscriptions.json
+Environment=KP_DATA_JSON=/home/bgkaranja/kenya-pulse/public/data.json
+EnvironmentFile=/home/bgkaranja/secrets/kenya-pulse-push.env
+ExecStart=/usr/bin/python3 /opt/kenya-pulse/current/push_server.py --serve --port 8100
+Restart=on-failure
+RestartSec=5
+MemoryHigh=100M
+MemoryMax=140M
+CPUQuota=50%
+TasksMax=32
+LimitNOFILE=1024
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+# Nothing else under /home exists for this process: not the secrets, not the bots.
+ProtectHome=tmpfs
+BindPaths=/home/bgkaranja/kenya-pulse
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+LockPersonality=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target

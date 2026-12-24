@@ -1,0 +1,47 @@
+# Downloads and checks as kpulse-deploy, which owns the code and can read nothing else.
+# Only the two restarts run as root ("+"), and they are fixed commands: the package never runs as root.
+[Unit]
+Description=Kenya Pulse: install the newest tested package
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=kpulse-deploy
+Group=kpulse-deploy
+ExecStart=/usr/bin/python3 -I /usr/local/lib/kenya-pulse/update.py stage
+ExecStart=-+/bin/sh -c 'test ! -e /opt/kenya-pulse/pending || exec systemctl restart kenya-pulse-push'
+ExecStart=/usr/bin/python3 -I /usr/local/lib/kenya-pulse/update.py verify
+ExecStart=-+/bin/sh -c 'test ! -e /opt/kenya-pulse/pending || exec systemctl restart kenya-pulse-push'
+ExecStart=/usr/bin/python3 -I /usr/local/lib/kenya-pulse/update.py finish
+TimeoutStartSec=600
+ReadWritePaths=/opt/kenya-pulse
+MemoryHigh=250M
+MemoryMax=350M
+CPUQuota=50%
+TasksMax=16
+LimitNOFILE=1024
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+LockPersonality=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
