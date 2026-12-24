@@ -732,8 +732,12 @@ it as plain `bgkaranja` and it dies with `PermissionError` on
 `push-subscriptions.lock`, which is `kpulse`-owned (found 2026-12-19):
 
 ```bash
-ssh $K $V "sudo -u kpulse bash -c 'cd /home/bgkaranja/kenya-pulse && set -a && . /home/bgkaranja/secrets/kenya-pulse-push.env && set +a && .venv-push/bin/python push_server.py --test-send'"
+ssh $K $V "sudo -u kpulse bash -c 'cd /home/bgkaranja/kenya-pulse && set -a && . /home/bgkaranja/secrets/kenya-pulse-push.env && KP_HOME=\$PWD KP_PUSH_STORE=\$PWD/push-subscriptions.json KP_DATA_JSON=\$PWD/public/data.json PYTHONPATH=/opt/kenya-pulse/current/vendor PYTHONDONTWRITEBYTECODE=1 && set +a && /usr/bin/python3 /opt/kenya-pulse/current/push_server.py --test-send'"
 ```
+
+It goes to every subscriber, not only to you. After a `rollback`, use
+`.venv-push/bin/python push_server.py --test-send` in the data folder instead:
+the command above tests the package, and that one tests the old copy.
 
 Ten minutes, both handsets.
 
