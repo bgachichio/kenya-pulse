@@ -69,13 +69,14 @@ and rollback.
 - Pulls its sources in one run (~40 s) and writes `public/data.json`.
 - `--health` checks every source is reachable; `--dry` prints the full ladder,
   chain and relationships without writing anything.
-- `manual.json` (copy `manual.example.json`) holds up to three typed figures:
-  NPLs, debt/GDP, current account. All optional; NPLs falls back to an annual
-  World Bank source when it goes stale.
-- `kesonia` and `tbill` can also be typed there while CBK's site refuses the VM.
-  Each needs a past `asOf`. A live reading always wins, an older typed figure
-  never replaces a newer one, and the stale alert returns once `asOf` is more
-  than 5 days old for KESONIA or 12 for the 91-day bill.
+- `manual.json` (copy `manual.example.json`) holds figures you choose to
+  type. All optional.
+- When CBK does not answer, Trading Economics supplies the policy rate, KESONIA,
+  inflation and lending, and Cytonn's weekly report supplies the Treasury bills,
+  bad loans, the current account and money market yields. Typed figures are a last
+  resort, and give way by themselves once overdue.
+  A typed figure needs a past `asOf` date and wins only while that date is the
+  same or newer.
 - Where two sources disagree, **nothing is averaged**: one figure is kept, the
   other shown beside it in the app with the reason.
 - If a source fails, the last good reading is carried forward and labelled

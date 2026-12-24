@@ -635,7 +635,7 @@ ok("a weekly figure goes stale in under a fortnight",
 ok("a typed 182-day rate is not allowed to stand for three weeks",
    kp.MANUAL_CADENCE["tbill182"] <= 10, str(kp.MANUAL_CADENCE["tbill182"]))
 ok("CBK is asked first, Serrari second, typing last",
-   kp.PRECEDENCE["tbill182"] == ["cbkbills", "sbills", "manual"],
+   kp.PRECEDENCE["tbill182"] == ["cbkbills", "sbills", "cytonn", "manual"],
    str(kp.PRECEDENCE["tbill182"]))
 ok("CBK's own auction panel leads all three tenors",
    all(kp.PRECEDENCE[k][0] == "cbkbills"
@@ -688,6 +688,8 @@ kp.src_te = lambda: ({"pmi": 50.1}, {})
 kp.src_fx = lambda: {}
 kp.src_imf = lambda: ({}, {})
 kp.src_worldbank = lambda: ({}, {})
+kp.src_te_rates = lambda: ({}, {})
+kp.src_cytonn = lambda: ({}, {})
 kp.src_manual = lambda: ({"npl": 16.4,
                           "cab": -3.0, "gdp": 5.3, "debt": 11.6,
                           "debt_gdp": 69.9,
@@ -711,10 +713,9 @@ ok("and the indicator it feeds is flagged as having fallen back",
 
 # The false positive this test exists for: manual is the FIRST choice for
 # several indicators, so a manual figure there is the system working.
-for ind in ("cab", "debt_gdp", "npl"):
-    assert kp.PRECEDENCE.get(ind, ["manual"])[0] == "manual", ind
+assert kp.PRECEDENCE["debt_gdp"][0] == "manual"
 ok("an indicator whose first choice is a typed figure is not flagged",
-   not re.search(r"cab .*fell back", out) and not re.search(r"debt_gdp .*fell back", out),
+   not re.search(r"debt_gdp .*fell back", out),
    [l for l in out.splitlines() if l.strip().startswith(("cab ", "debt_gdp "))])
 
 m = re.search(r"(\d+) of (\d+) indicators have a figure", out)
@@ -858,7 +859,7 @@ ok("a figure typed with a recent date is not flagged",
    not re.search(r"\bnpl\b.*(STALE|no date)", out2),
    [l for l in out2.splitlines() if l.strip().startswith("npl ")])
 ok("a figure typed with no date at all is a separate, milder note",
-   "typed but carrying no date" in out2 and "cab" in out2.split("typed but carrying no date")[1],
+   "typed but carrying no date" in out2 and "debt_gdp" in out2.split("typed but carrying no date")[1],
    "")
 ok("a fresh live source is flagged as nothing at all",
    not re.search(r"\bcbr\b.*(STALE|fell back|no date)", out2),
@@ -1228,6 +1229,11 @@ ok("a send Telegram rejects retries once, in plain text with the tags stripped",
 
 kp.DRY = True
 
+kp.DRY = False
+kp.requests.post = lambda *a, **k: _FakeResp(502)
+ok("a send Telegram did not take is reported as not sent", kp.notify("x") is False)
+kp.DRY = True
+
 print("\n── A TYPED STAND-IN FOR A BLOCKED SOURCE KEEPS ITS REAL AGE")
 # CBK's firewall refuses the VM, so KESONIA and the 91-day bill can be typed.
 # Left in the ordinary typed lane they would count as seen today on every run
@@ -1267,6 +1273,216 @@ for bad in (None, "yesterday", _ago(-3)):
     values, prov, state, row, *_ = _standin(bad, _ago(20))
     ok(f"a stand-in dated {bad!r} is refused, and the alert stays",
        values["kesonia"] == 8.7507 and row["stale"] is True, str(row))
+
+print("\n── CBK'S FIGURES HAVE A SECOND PUBLISHER")
+# Sentences copied from the live pages on 2026-12-24.
+from datetime import date as _date
+_real_now = kp.datetime
+
+class _At(kp.datetime):
+    """The clock, stopped: these sentences belong to fixed dates."""
+    at = (2026, 12, 24)
+    @classmethod
+    def now(cls, tz=None):
+        return cls(*cls.at, 12, tzinfo=tz)
+
+kp.datetime = _At
+for key, desc, want in (
+    ("cbr", "The benchmark interest rate in Kenya was last recorded at 8.75 percent.", (8.75, None)),
+    ("kesonia", "Interbank Rate in Kenya remained unchanged at 8.75 percent on Tuesday December 22.", (8.75, "2026-12-22")),
+    ("inflation", "Inflation Rate in Kenya increased to 7.60 percent in November from 7.30 percent in October of 2026.", (7.6, "2026-11-30")),
+    ("lending", "Bank Lending Rate in Kenya decreased to 14.37 percent in October from 14.40 percent in September of 2026.", (14.37, "2026-10-31"))):
+    got = kp.parse_te_rate(key, desc)
+    ok(f"{key} reads with its own date", got == want, got)
+_At.at = (2027, 2, 3)
+got = kp.parse_te_rate("inflation", "Inflation Rate in Kenya increased to 7.80 percent in January from 7.60 percent in December of 2026.")
+ok("a January figure is dated this January, not last", got == (7.8, "2027-01-31"), got)
+_At.at = (2027, 1, 4)
+got = kp.parse_te_rate("kesonia", "Interbank Rate in Kenya fell to 8.74 percent on Thursday December 31.")
+ok("a December day read in January is last year's", got == (8.74, "2026-12-31"), got)
+for bad in ("Get Free Economic Indicators Charts", "Interbank Rate in Kenya fell to 874 percent on Thursday December 31."):
+    try:
+        kp.parse_te_rate("kesonia", bad); ok("an unreadable page raises", False, bad)
+    except RuntimeError:
+        ok(f"refused: {bad[:44]}", True)
+_At.at = (2026, 12, 24)
+
+BILLS = {
+ "paired": ("The yields on the government papers showed a mixed performance, with the yield on the 364-day paper increasing by 0.3 bps to 8.99% from 8.98% recorded the previous week. The yields on the 182-day and 91-day papers decreased by 0.1 bps and 0.03 bps respectively to remain unchanged at 8.81% and 8.75% respectively recorded the previous week. T he chart below shows the yield growth rate for the 91-day paper from 9.99%",
+            {"tbill": 8.75, "tbill182": 8.81, "tbill364": 8.99}),
+ "each":   ("The yields on the government papers showed a mixed performance, with the yield on the 91-day paper increasing by 0.2 bps to remain relatively unchanged from 8.75% recorded the previous week. The yields on the 182-day paper decreased the most by 1.0 bps to 8.81% from 8.82% recorded the previous week, while the yields on the 364-day paper decreased by 0.2 bps to 8.98% from 8.99% recorded the previous week; Additionally",
+            {"tbill": 8.75, "tbill182": 8.81, "tbill364": 8.98}),
+}
+for name, (text, want) in BILLS.items():
+    ok(f"the three yields, {name} wording", kp.parse_cytonn_bills(text) == want, kp.parse_cytonn_bills(text))
+ok("a move in % points is not read as the yield",
+   kp.parse_cytonn_bills(BILLS["each"][0].replace("0.2 bps to 8.98%", "0.2% points to 8.98%")) == BILLS["each"][1])
+ok("two of three is none: a wrong pairing must not reach the ladder",
+   kp.parse_cytonn_bills(BILLS["each"][0].split(", while")[0]) == {})
+
+latest = ("The yields on the government papers showed a mixed performance, with the yield on the 364-day paper increasing by 1.2 bps to 9.0% from 8.99% recorded the previous week, while the 91-day paper increased marginally by 0.03 to remain relatively unchanged at 8.7% recorded the previous week. The yields on the 182-day decreased marginally by 0.3 bps to remain relatively unchanged at 8.8% recorded the previous week; During")
+ok("the loosest wording seen so far still reads", kp.parse_cytonn_bills(latest) == {"tbill": 8.7, "tbill182": 8.8, "tbill364": 9.0}, kp.parse_cytonn_bills(latest))
+kept = {"tbill": [8.75, "2026-12-10"], "npl": [14.5, "2026-08-31"]}
+kp.keep_readings(kept, {"tbill": (kp.Rounded(8.7), "2026-12-17"), "npl": (13.8, "2026-11-30")})
+ok("a rounded repeat keeps the finer yield and takes the new date", kept["tbill"] == [8.75, "2026-12-17"], kept)
+ok("anything else is simply the newer reading", kept["npl"] == [13.8, "2026-11-30"], kept)
+kp.keep_readings(kept, {"tbill": (9.2, "2026-12-24"), "npl": (14.5, "2026-08-31")})
+ok("a real move gets through, an older reading does not", kept["tbill"][0] == 9.2 and kept["npl"][0] == 13.8, kept)
+got = kp.parse_cytonn("industry-wide ratio gross NPLs to gross loans declined to 13.8% in November 2026, down from 14.5%", _date(2026, 12, 20))
+ok("bad loans read in either wording", got == {"npl": (13.8, "2026-11-30")}, got)
+
+FUNDS = " ".join(f"{i} Fund{chr(64+i)} Money Market Fund {11.2 - i/10:.1f}%" for i in range(1, 13))
+REPORT = (BILLS["paired"][0] + " The ratio of gross non-performing loans (NPLs) to gross loans stood at 13.8% in November 2026, down from 14.5% in August 2026. "
+          "An ever-present current account deficit which widened to 3.4% of GDP in the 12 months to October2026 compared to 2.3% of GDP. "
+          "Money Market Fund Yield for Fund Managers as published on 11 th December 2026 Rank Fund Manager Effective Annual Rate " + FUNDS)
+got = kp.parse_cytonn(REPORT, _date(2026, 12, 20))
+ok("bills are dated to the Thursday auction before the report", got["tbill"] == (8.75, "2026-12-17"), got.get("tbill"))
+ok("bad loans carry the month they describe", got["npl"] == (13.8, "2026-11-30"), got.get("npl"))
+ok("the current account deficit is negative", got["cab"] == (-3.4, "2026-10-31"), got.get("cab"))
+ok("the fund table gives its top quartile and its mean, on its own date",
+   got["mmf_top"] == (11.0, "2026-12-11") and got["mmf_avg"][0] == 10.55, (got.get("mmf_top"), got.get("mmf_avg")))
+ok("nothing is invented from an unrelated page", kp.parse_cytonn("Real estate in Nairobi rose 9.1% in 2026.", _date(2026, 12, 20)) == {})
+
+ok("another publisher's kept reading never hides a dead network",
+   kp.source_health({"cbk": {}, "cytonn": {"npl": 13.8, "_cached": True}})[0] == [])
+bs = {"cbk": {"inflation": 7.63}, "te": {"inflation": 7.6}, "_te_dates": {"inflation": "2026-01-31"}, "manual": {}}
+ok("a losing source does not date the winner", "inflation" not in kp.freshness(bs, {}))
+bs = {"cytonn": {"npl": 13.8, "tbill": 8.75}, "_cytonn_dates": {"npl": "2026-06-30", "tbill": "2026-12-17"}}
+fr = kp.freshness(bs, {})
+ok("a kept reading past its cycle is reported overdue", kp.overdue_ids({"npl": "cytonn", "tbill": "cytonn"}, fr) == ["npl"], fr)
+def kp_state(**k):
+    return {"lastGood": {}, "seenAt": {}, "asOf": {}, "alerted": {}, "teSince": {}, **k}
+
+
+mv, md = {"cab": -3.4, "debt_gdp": 68.5}, {"cab": "2026-10-31", "debt_gdp": "2026-05-01"}
+kp.settle_typed({}, mv, md, kp_state())
+ok("an overdue typed figure gives way to the automatic one, and takes its date with it",
+   mv == {"cab": -3.4} and md == {"cab": "2026-10-31"}, (mv, md))
+
+# From the red-team run of 2026-12-24. Each of these published a wrong figure, hid an old one, or crashed.
+Y = "The yields on the government papers were mixed, with the yield on the 364-day paper {a}, while the yields on the 182-day and 91-day papers {b}; During"
+two = "decreased marginally to 8.81% and 8.75% respectively"
+for a, want in (("increasing by 25.0 bps from 8.75% to 9.00%", 9.0), ("rising to 9% from 8.99%", 9.0),
+                ("increasing by 0.25% to 9.25%", 9.25)):
+    got = kp.parse_cytonn_bills(Y.format(a=a, b=two))
+    ok(f"'{a}' reads as {want}", got == {"tbill364": want, "tbill182": 8.81, "tbill": 8.75}, got)
+got = kp.parse_cytonn_bills(Y.format(a="to 9.00%", b="moved to 8.81% from 8.86% and to 8.75% from 8.81% respectively"))
+ok("a pairing it cannot be sure of gives nothing", got == {}, got)
+kept = {"tbill": [8.75, "2026-12-10"]}
+kp.keep_readings(kept, {"tbill": (8.8, "2026-12-17")})
+ok("8.80% printed in full is a move, not a rounding", kept["tbill"][0] == 8.8, kept)
+kp.keep_readings(kept, {"tbill": (0.25, "2026-12-24")})
+ok("a yield that leaps is not believed", kept["tbill"] == [8.8, "2026-12-17"], kept)
+got = kp.parse_cytonn(REPORT.replace("5 FundE Money Market Fund 10.7%", "5 FundE Money Market Fund n/a"), _date(2026, 12, 20))
+ok("a fund table with a missing row gives no average", "mmf_avg" not in got, got.get("mmf_avg"))
+got = kp.parse_cytonn("(NPLs) to gross loans rose from 13.8% in November 2026 to 14.4% in January 2027", _date(2027, 2, 14))
+ok("the level bad loans moved from is not taken", got == {}, got)
+
+bs = {"cytonn": {"tbill": 8.75, "tbill182": 8.81}, "_cytonn_dates": {"tbill": "2026-12-10", "tbill182": "2026-12-10"}, "te": {}}
+mv = {"tbill": 9.1, "tbill182": 9.2}
+sd = kp.settle_typed(bs, mv, {"tbill": 20261217, "tbill182": "2026-12-17"}, kp_state())
+bs["manual"] = mv
+ok("and is the one published", kp.reconcile(bs)[0] == {"tbill": 9.1, "tbill182": 9.2}, bs)
+ok("a newer typed figure beats an older published one, for every key alike", bs["cytonn"] == {} and sd == {}, (bs, sd))
+bs = {"cytonn": {"cab": -3.4}, "_cytonn_dates": {"cab": "2026-10-31"}}
+kp.settle_typed(bs, {"cab": -9.9}, {"cab": "2027-12-17"}, kp_state())
+ok("a mistyped future date does not push out a real figure", bs["cytonn"] == {"cab": -3.4}, bs)
+bs = {"sbills": {"tbill182": 8.10, "_asof": "2026-11-05"}, "cytonn": {"tbill182": 8.81}, "_cytonn_dates": {"tbill182": "2026-12-17"}}
+kp.settle_typed(bs, {}, {}, kp_state())
+ok("an old Serrari auction does not outrank a newer one", kp.reconcile(bs)[0]["tbill182"] == 8.81, bs)
+
+_At.at = (2027, 2, 20)
+sts = {"lastGood": {}, "seenAt": {}}
+kp.carry_forward({"lending": 14.37}, {}, sts, {}, {"lending": {"asOf": "2026-10-31"}})
+_At.at = (2027, 2, 21)
+row = next(c for c in kp.carry_forward({}, {}, sts) if c["id"] == "lending")
+ok("a figure keeps its published age when its source goes quiet", row["stale"] and row["ageDays"] == 113, row)
+_At.at = (2026, 12, 24)
+v, pr = {}, {}
+sts = {"lastGood": {"inflation": 7.6}, "seenAt": {"inflation": "2026-12-20"}, "asOf": {"inflation": "2026-11-30"}}
+kp.carry_forward(v, pr, sts, {"inflation": (7.4, "2026-12-15")})
+ok("a typed figure is compared by when it was published, not when the other was fetched", v["inflation"] == 7.4, v)
+
+# Second red-team run, on the fixes themselves.
+bs = {"sbills": {"tbill182": 8.10, "_asof": "2026-11-05"}, "cytonn": {"tbill182": 8.81}, "_cytonn_dates": {"tbill182": "2026-12-17"}}
+mv, md = {"tbill182": 8.81}, {"tbill182": "2026-12-17"}
+kp.settle_typed(bs, mv, md, kp_state()); bs["manual"] = mv
+ok("typing a bill does not bring an old Serrari auction back", kp.reconcile(bs)[0]["tbill182"] == 8.81, bs)
+
+bs = {"te": {"lending": 14.37}, "_te_dates": {"lending": "2026-10-31"}}
+mv, md = {"lending": 14.37}, {"lending": "2026-10-31"}
+left = kp.settle_typed(bs, mv, md, kp_state()); bs["manual"] = mv
+v, pr, _ = kp.reconcile(bs)
+kp.carry_forward(v, pr, kp_state(lastGood={"lending": 14.6}, seenAt={"lending": "2026-12-02"}), left)
+ok("a source and a typed figure that agree are not both thrown away", v["lending"] == 14.37 and pr["lending"] == "manual", (v, pr))
+
+stt = kp_state()
+def _rate(te, typed=None, when=None):
+    b = {"te": {"cbr": te}, "_te_dates": {}}
+    m = {"cbr": typed} if typed else {}
+    kp.settle_typed(b, m, {"cbr": when} if typed else {}, stt); b["manual"] = m
+    return kp.reconcile(b)[0]["cbr"]
+_rate(8.75); _At.at = (2027, 2, 10)
+got = (_rate(8.75, 8.25, "2027-02-09"), _rate(8.75, 8.25, "2026-12-01"))
+_At.at = (2027, 2, 12)
+got += (_rate(8.0, 8.25, "2027-02-09"),)
+ok("a policy rate typed after a decision wins until the undated source moves", got == (8.25, 8.75, 8.0), got)
+_At.at = (2026, 12, 24)
+
+def _hold(src, d, was="te"):
+    v, pr = {"pmi": 49.0}, {"pmi": src}
+    st = kp_state(lastGood={"pmi": 52.5}, seenAt={"pmi": "2026-12-23"}, asOf={"pmi": "2026-11-30"}, **{"from": {"pmi": was}})
+    kp.carry_forward(v, pr, st, {}, {"pmi": {"asOf": d}})
+    return v["pmi"], pr["pmi"], st["asOf"]["pmi"]
+ok("a day without the best source does not bring back an older figure",
+   _hold("manual", "2026-08-31") == (52.5, "carried", "2026-11-30"), _hold("manual", "2026-08-31"))
+ok("a newer one replaces it", _hold("manual", "2026-12-15")[0] == 49.0)
+ok("a typed date can be corrected", _hold("manual", "2026-08-31", "manual")[0] == 49.0)
+fr = kp.freshness({"sbills": {"tbill": 8.6, "tbill364": 8.9, "_asof": "2026-11-12"}}, {})
+ok("a six-week-old auction is late for every bill", fr["tbill"]["stale"] and fr["tbill364"]["stale"], fr)
+
+kept, doubts = {"tbill": [8.75, "2026-12-10"]}, {}
+kp.keep_readings(kept, {"tbill": (11.5, "2026-12-17")}, doubts); one = kept["tbill"][0]
+kp.keep_readings(kept, {"tbill": (11.5, "2026-12-17")}, doubts); same = kept["tbill"][0]
+kp.keep_readings(kept, {"tbill": (11.7, "2026-12-24")}, doubts)
+ok("a real leap is believed once a second report agrees", (one, same, kept["tbill"][0]) == (8.75, 8.75, 11.7), kept)
+
+v, pr, fr = {"npl": 13.8}, {"npl": "cytonn"}, {"npl": {"asOf": "2026-11-30", "stale": True}}
+kp.apply_fallbacks(v, pr, fr, {"fb_npl": {2024: 17.1}})
+ok("an annual figure never replaces a newer one, however late", v["npl"] == 13.8 and fr["npl"]["stale"], v)
+v = {}
+kp.apply_fallbacks(v, {}, {}, {"fb_npl": {2024: 17.1}})
+ok("and still fills a gap", v["npl"] == 17.1, v)
+
+fr = kp.freshness({"manual": {"tbill": 8.75}}, {"tbill": "2026-12-17"})
+ok("a typed bill keeps its own date", fr["tbill"]["asOf"] == "2026-12-17", fr.get("tbill"))
+fr = kp.freshness({"sbills": {"tbill": 8.81}}, {"tbill": "2026-06-11"})
+ok("an undated rate does not borrow a typed figure's date", "tbill" not in fr, fr.get("tbill"))
+got = kp.parse_cytonn_bills(Y.format(a="which had fallen to 8.70% a week earlier, increasing to 8.75%", b=two))
+ok("a clause that tells an older story is refused", got == {}, got)
+
+import json as _j, os as _os, tempfile as _t
+with _t.TemporaryDirectory() as _d:
+    keep_state, kp.STATE = kp.STATE, _os.path.join(_d, "s.json")
+    for junk in ("{}", "[]", "null", '{"lastGood": null, "asOf": null, "alerted": null}'):
+        open(kp.STATE, "w").write(junk)
+        stx = kp.load_state()
+        kp.carry_forward({"lending": 14.0}, {}, stx, {}, {}); kp.new_or_weekly(stx, "x", ["a"], False)
+        ok(f"a damaged state file never stops a run: {junk[:24]}", stx["lastGood"] == {"lending": 14.0})
+    kp.STATE = keep_state
+with _t.TemporaryDirectory() as _d:
+    kp.CYTONN = _os.path.join(_d, "c.json")
+    for junk in ("[]", "{", '{"readings": 5}', '{"url": null, "readings": {"npl": 3, "cab": [1, null], "tbill": [8.75, "2026-12-10"], "tbill182": [NaN, "2026-12-10"], "tbill364": [881, "2026-12-10"]}}'):
+        open(kp.CYTONN, "w").write(junk)
+        ok(f"a damaged cache never stops a run: {junk[:20]}", isinstance(kp.load_cytonn()["readings"], dict))
+    ok("and the sound part of it is kept", kp.load_cytonn()["readings"] == {"tbill": [8.75, "2026-12-10"]})
+st8 = kp_state()
+ok("a standing problem speaks once, then weekly",
+   [kp.new_or_weekly(st8, "x", ids, wk) for ids, wk in ((["a"], False), (["a"], False), (["a", "b"], False), (["a"], True), ([], True), (["a"], False))]
+   == [True, False, True, True, False, False])
+_At.at = (2027, 1, 2)
+ok("and one that returns after a week speaks again", kp.new_or_weekly(st8, "x", ["a"], False))
+kp.datetime = _real_now
 
 print("\n── A MONDAY DOUBLE-RUN DOES NOT DOUBLE-SEND")
 dedup_state = {}

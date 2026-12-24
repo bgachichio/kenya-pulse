@@ -38,7 +38,9 @@ from datetime import datetime, timezone, timedelta
 import requests
 from bs4 import BeautifulSoup
 
-HERE    = os.path.dirname(os.path.abspath(__file__))
+# Code and data live apart on the VM: the package is replaced whole on every
+# update, the readings must not be. KP_HOME names the data directory.
+HERE    = os.environ.get("KP_HOME") or os.path.dirname(os.path.abspath(__file__))
 PUBLIC  = os.path.join(HERE, "public")
 OUT     = os.path.join(PUBLIC, "data.json")
 SPINE   = os.path.join(PUBLIC, "spine.json")
@@ -46,6 +48,7 @@ LOG     = os.path.join(HERE, "history.jsonl")
 ARCHIVE = os.path.join(HERE, "archive")
 MANUAL  = os.path.join(HERE, "manual.json")
 STATE   = os.path.join(HERE, "state.json")
+CYTONN  = os.path.join(HERE, "cytonn.json")
 
 FAST    = "--fast"    in sys.argv
 REMIND  = "--remind"  in sys.argv
@@ -194,29 +197,34 @@ STALE_DAYS = {"daily": 5, "weekly": 12, "monthly": 45,
               "bi-monthly": 75, "quarterly": 130, "annual": 400}
 
 PRECEDENCE = {
-    "inflation": ["cbk", "manual"],
-    "cbr": ["cbk"], "kesonia": ["cbk"], "discount": ["cbk"],
+    # CBK's firewall refuses this VM (and GitHub's runners), so each CBK figure
+    # that somebody else republishes has that second publisher behind it.
+    # KESONIA is the overnight interbank average, which is what TE's interbank
+    # rate is. The discount window, savings and deposit rates have no second
+    # publisher: they carry forward and say how old they are.
+    "inflation": ["cbk", "te", "manual"],
+    "cbr": ["cbk", "te", "manual"], "kesonia": ["cbk", "te", "manual"], "discount": ["cbk"],
     # CBK runs the auction, so CBK is asked first and Serrari is the second
     # opinion. Two independent sources is the point: when one goes quiet the
     # other keeps the rate moving, and the disagreement check sees the gap.
     # The offer panel is the auction figure to four decimals and carries its own
     # date; the homepage prints the same number rounded and undated. So the
     # panel leads, the homepage backs it up, Serrari is third.
-    "tbill": ["cbkbills", "cbk", "sbills"],
-    "tbill182": ["cbkbills", "sbills", "manual"],
-    "tbill364": ["cbkbills", "sbills", "manual"],
+    "tbill": ["cbkbills", "cbk", "sbills", "cytonn", "manual"],
+    "tbill182": ["cbkbills", "sbills", "cytonn", "manual"],
+    "tbill364": ["cbkbills", "sbills", "cytonn", "manual"],
     # Serrari bands across 77 issues, which is the better reading when it
     # works; Trading Economics' own quoted benchmark is the live second
     # opinion when that band comes back empty, so a scrape failure drops to
     # another live source before it ever drops to a typed figure.
     "bond10": ["sbonds", "te", "manual"],
     "infra": ["sbonds", "manual"],
-    "lending": ["cbk", "manual"], "savings": ["cbk", "manual"], "deposit": ["cbk", "manual"],
-    "mmf_top": ["serrari", "manual"], "mmf_avg": ["serrari", "manual"],
-    "npl": ["manual"],
+    "lending": ["cbk", "te", "manual"], "savings": ["cbk", "manual"], "deposit": ["cbk", "manual"],
+    "mmf_top": ["serrari", "cytonn", "manual"], "mmf_avg": ["serrari", "cytonn", "manual"],
+    "npl": ["cytonn", "manual"],
     "pmi": ["te", "manual"], "debt": ["te", "manual"], "gdp": ["te", "manual", "imf"],
     "kes_usd": ["cbk", "fx"], "kes_eur": ["cbk", "fx"], "kes_gbp": ["cbk", "fx"],
-    "cab": ["manual", "imf"],
+    "cab": ["cytonn", "manual", "imf"],
     "nasi": ["nse"], "nse20": ["nse"], "nse25": ["nse"],
     "bank_idx": ["nse"], "mktcap": ["nse"],
     "debt_gdp": ["manual", "imf"],
@@ -863,19 +871,291 @@ def src_serrari_bills():
     return out
 
 
+def te_description(slug):
+    html = get(f"https://tradingeconomics.com/kenya/{slug}").text
+    m = re.search(r'<meta[^>]+name=["\']description["\'][^>]*content=["\']([^"\']+)', html)
+    if not m:
+        raise RuntimeError("no description on the page")
+    return m.group(1)
+
+
+def te_year(desc, month):
+    """The year of the reading, when the sentence only dates the one before it.
+
+    "increased to 7.60 percent in January from 7.40 percent in December of
+    2026" is a January 2027 reading. Taking "of 2026" at its word dates every
+    January figure a year early, which marks it stale the day it arrives.
+    """
+    prior = re.search(r"from [\d.,]+[^.]*? in (\w+) of (\d{4})", desc)
+    if prior and prior.group(1).lower() in MONTH_NUM:
+        return int(prior.group(2)) + (month < MONTH_NUM[prior.group(1).lower()])
+    named = re.search(r"\b(20\d{2})\b", desc)
+    if named:
+        return int(named.group(1))
+    today = datetime.now(timezone.utc).date()
+    return today.year - (month > today.month)
+
+
+def past_date(raw):
+    """An ISO date that is not in the future, or None."""
+    try:
+        d = datetime.fromisoformat(str(raw)[:10]).date()
+    except ValueError:
+        return None
+    return d.isoformat() if d <= datetime.now(timezone.utc).date() else None
+
+
+def month_end(year, month):
+    nxt = datetime(year + (month == 12), (month % 12) + 1, 1)
+    return (nxt - timedelta(days=1)).date().isoformat()
+
+
+# CBK's own rates, as Trading Economics republishes them.
+TE_RATES = {"cbr": "interest-rate", "kesonia": "interbank-rate",
+            "inflation": "inflation-cpi", "lending": "bank-lending-rate"}
+
+
+def parse_te_rate(key, desc):
+    """(value, iso date) from one description sentence. Raises if unreadable."""
+    today = datetime.now(timezone.utc).date()
+    if key == "cbr":
+        # The sentence gives no date, so none is claimed for it.
+        m = re.search(r"benchmark interest rate in Kenya was last recorded at ([\d.]+) percent", desc)
+        when = None
+    else:
+        m = re.search(r"in Kenya [a-z ]*?(?:to|at) ([\d.]+) percent (?:in|on)"
+                      r"(?: \w+day)? ([A-Z][a-z]+)(?: (\d{1,2})\b)?", desc)
+        month = MONTH_NUM.get(m.group(2).lower()) if m else None
+        if not month:
+            raise RuntimeError("figure not found in the description")
+        year = te_year(desc, month)
+        when = (datetime(year, month, int(m.group(3))).date().isoformat()
+                if m.group(3) else month_end(year, month))
+    if not m:
+        raise RuntimeError("figure not found in the description")
+    if when and when > today.isoformat():
+        raise RuntimeError(f"dated in the future: {when}")
+    value, problem = parse_number(m.group(1), key)
+    if problem:
+        raise RuntimeError(problem)
+    return value, when
+
+
+def src_te_rates():
+    out, dates = {}, {}
+    for key, slug in TE_RATES.items():
+        try:
+            out[key], when = parse_te_rate(key, te_description(slug))
+            if when:
+                dates[key] = when
+        except Exception as e:
+            log(f"    te {key} FAILED: {type(e).__name__}: {e}")
+    log(f"    trading economics rates: {out}")
+    return out, dates
+
+
+# ---------------------------------------------------------------------------
+# Cytonn's weekly report restates the CBK auction, the MPC's bad-loan ratio and
+# current account, and the money market table. Public page, robots.txt open.
+# The report is fetched once, when a new one appears, and its readings are kept
+# with the dates they belong to: the bad-loan ratio is only restated in the
+# weeks after an MPC meeting, and in between the last one stands.
+CYTONN_INDEX = "https://cytonn.com/researches"
+CYTONN_REPORT = re.compile(
+    r'<a href="(https://cytonnreport\.com/research/[\w-]+)"[^>]*>([^<]*Cytonn (?:Weekly|Monthly)[^<]*)</a>'
+    r'.{0,600}?class="media-date">\s*(\d{1,2} \w+,? \d{4})', re.S)
+
+
+def _day(raw):
+    """'11 th December 2026', '20 December, 2026', '27/11/2026' -> date."""
+    t = re.sub(r"(?<=\d)\s*(?:st|nd|rd|th)\b", "", raw).replace(",", "").strip()
+    for fmt in ("%d %B %Y", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(re.sub(r"\s+", " ", t), fmt).date()
+        except ValueError:
+            pass
+    return None
+
+
+class Rounded(float):
+    """A yield the report printed to one decimal place or none."""
+
+
+def parse_cytonn_bills(text):
+    """All three yields from one passage, or none. The order and the pairing
+    change weekly, so each figure is tied to the papers named before it, and
+    only the level moved *to* counts, never the size of the move or the level
+    moved from."""
+    m = re.search(r"The yields on the government papers(.{40,700})", text)
+    if not m:
+        return {}
+    passage = re.split(r"The chart below|T he chart below|;|The yields on the government papers",
+                       m.group(1))[0]
+    names = {"91": "tbill", "182": "tbill182", "364": "tbill364"}
+    parts = re.split(r"((?:(?:91|182|364)-day(?:,? and |, )?)+)(?:\s*papers?)?", passage)
+    rate = r"(\d{1,2}(?:\.\d+)?)%(?!\s*points)"
+    out = {}
+    for label, clause in zip(parts[1::2], parts[2::2]):
+        days = re.findall(r"(\d+)-day", label)
+        if re.search(r"\bhad\b", clause):
+            return {}   # tells an older story as well; not worth guessing which is which
+        if len(days) == 1:
+            m = (re.search(rf"\b(?:to|at) {rate}", clause)
+                 or re.search(rf"unchanged from {rate}", clause))
+        elif len(days) == 2:
+            m = re.search(rf"\b(?:to|at) {rate} and (?:to |at )?{rate},? respectively", clause)
+        else:
+            m = None
+        if not m:
+            return {}
+        for d, raw in zip(days, m.groups()):
+            value, problem = parse_number(raw, names[d])
+            if problem:
+                return {}
+            fine = len(raw.partition(".")[2]) >= 2
+            out.setdefault(names[d], value if fine else Rounded(value))
+    return out if len(out) == 3 else {}
+
+
+def parse_cytonn(text, published):
+    """{key: (value, iso date)} from a report's text."""
+    out = {}
+    # The auction is on the Thursday before the report.
+    auction = published - timedelta(days=(published.weekday() - 3) % 7)
+    for k, v in parse_cytonn_bills(text).items():
+        out[k] = (v, auction.isoformat())
+
+    def monthly(key, m, sign=1):
+        if not m or m.group(2).lower() not in MONTH_NUM:
+            return
+        when = month_end(int(m.group(3)), MONTH_NUM[m.group(2).lower()])
+        value, problem = parse_number(m.group(1), key)
+        if not problem and when <= published.isoformat():
+            out[key] = (sign * value, when)
+    monthly("npl", re.search(r"NPLs?\)? to gross loans (?:(?!from)[a-z ]){2,30}?([\d.]+)% in ([A-Z][a-z]+)\s*(\d{4})", text))
+    monthly("cab", re.search(r"current account deficit[^.%]{0,60}? to ([\d.]+)% of GDP in the 12 months to "
+                             r"([A-Z][a-z]+)\s*(\d{4})", text), sign=-1)
+
+    m = re.search(r"Money Market Fund Yield for Fund Managers as published on "
+                  r"(\d{1,2}(?:/\d{1,2}/|\s*(?:st|nd|rd|th)? [A-Z][a-z]+ )\d{4})(.{0,5000})", text)
+    when = _day(m.group(1)) if m else None
+    if when and when <= published:
+        rows = re.findall(r"\b(\d{1,2}) [A-Z][^%]{3,120}? (\d{1,2}(?:\.\d{1,2})?)%", m.group(2))
+        rates = []
+        for rank, rate in rows:
+            if int(rank) != len(rates) + 1:
+                break
+            rates.append(float(rate))
+        # A later rank still in the text means a row was missed, and a table
+        # cut short is the best funds only.
+        cut = any(int(rank) == len(rates) + 2 for rank, _ in rows[len(rates):])
+        if len(rates) >= 10 and not cut and all(0 < r < 40 for r in rates):
+            top = sorted(rates, reverse=True)[:len(rates) // 4]
+            out["mmf_top"] = (round(st.mean(top), 2), when.isoformat())
+            out["mmf_avg"] = (round(st.mean(rates), 2), when.isoformat())
+    return out
+
+
+def keep_readings(kept, new, doubts=None):
+    """Fold a report's readings into the kept ones, newest date winning. A yield
+    printed to one decimal that only repeats the finer one already held leaves
+    it in place and moves its date on. A jump of over two points in a week is a
+    misreading until the next report agrees with it."""
+    doubts = {} if doubts is None else doubts
+    for k, (v, d) in new.items():
+        old, since = kept.get(k, (None, ""))
+        if d < since:
+            continue
+        if old is not None and k.startswith("tbill"):
+            if abs(v - old) > 2:
+                before = doubts.get(k)
+                if not (before and before[1] < d and abs(v - before[0]) <= 2):
+                    doubts[k] = [v, d]
+                    log(f"    cytonn {k}: {v:g} after {old:g} needs a second report, kept {old:g}")
+                    continue
+            elif isinstance(v, Rounded) and abs(v - old) <= 0.051:
+                v = old
+        doubts.pop(k, None)
+        kept[k] = [v, d]
+
+
+def load_cytonn():
+    """The kept readings. Anything malformed is dropped, never fatal, and the
+    newest report is then read again."""
+    memo = {"url": None, "readings": {}, "doubts": {}}
+    try:
+        with open(CYTONN) as f:
+            raw = json.load(f)
+        sound = True
+        for part in ("readings", "doubts"):
+            for k, pair in raw.get(part, {}).items():
+                pair = pair if isinstance(pair, list) and len(pair) == 2 else [None, None]
+                value, problem = parse_number(str(pair[0]), k)
+                if problem or k not in REGISTER or not past_date(pair[1]):
+                    sound = False
+                    continue
+                memo[part][k] = [value, past_date(pair[1])]
+        memo["url"] = raw.get("url") if sound and memo["readings"] else None
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError) as e:
+        log(f"    cytonn.json unreadable, starting again: {type(e).__name__}")
+    return memo
+
+
+def read_cytonn_report(memo, url, raw_date):
+    published = _day(raw_date)
+    if not published or published > datetime.now(timezone.utc).date() + timedelta(days=1):
+        raise RuntimeError(f"unreadable report date {raw_date!r}")
+    text = BeautifulSoup(get(url, tries=2).text, "lxml").get_text(" ", strip=True)
+    new = parse_cytonn(re.sub(r"\s+", " ", text), published)
+    keep_readings(memo["readings"], new, memo["doubts"])
+    if "tbill" in new:
+        memo["url"] = url
+    else:
+        # Not marked as read, so a parser fix picks it up on the next run.
+        log(f"    cytonn: no bill yields read from {url}, wording may have changed")
+    # Saved page by page: the site drops connections when read quickly.
+    if not (DRY or SOURCES):
+        _atomic_write_json(CYTONN, memo, mode=0o600)
+
+
+def src_cytonn():
+    """Readings and their dates. A failure returns the last ones, marked cached
+    so a dead network is never mistaken for a live source."""
+    memo = load_cytonn()
+    cached = True
+    try:
+        reports = CYTONN_REPORT.findall(get(CYTONN_INDEX, tries=2).text)
+        if not reports:
+            raise RuntimeError("no weekly report on the index, page may have changed")
+        # One page when a new report is out; three on the very first run, so
+        # the figures a single week leaves out are there from the start.
+        if not memo["readings"]:
+            for url, _, raw in reversed(reports[1:3]):
+                try:
+                    read_cytonn_report(memo, url, raw)
+                except Exception as e:
+                    log(f"    cytonn: older report skipped: {type(e).__name__}: {e}")
+                time.sleep(5)
+        if reports[0][0] != memo["url"]:
+            read_cytonn_report(memo, reports[0][0], reports[0][2])
+        cached = False
+    except Exception as e:
+        log(f"    cytonn FAILED: {type(e).__name__}: {e}")
+    out = {k: v for k, (v, _) in memo["readings"].items()}
+    log(f"    cytonn{' (kept from last report)' if cached else ''}: {out}")
+    if cached:
+        out["_cached"] = True
+    return out, {k: d for k, (_, d) in memo["readings"].items()}
+
+
 def src_te():
     """PMI, the debt stock and quarterly GDP, from Trading Economics."""
     out, dates = {}, {}
     for key, (slug, pattern, scale) in TE.items():
         try:
-            html = get(f"https://tradingeconomics.com/kenya/{slug}").text
-            desc = ""
-            for m in re.finditer(r'<meta[^>]+name=["\']description["\'][^>]*'
-                                 r'content=["\']([^"\']+)', html):
-                desc = m.group(1)
-                break
-            if not desc:
-                raise RuntimeError("no description on the page")
+            desc = te_description(slug)
             mm = re.search(pattern, desc)
             if not mm:
                 raise RuntimeError("figure not found in the description")
@@ -885,8 +1165,7 @@ def src_te():
                 dates[key] = f"{year}-{QUARTER_END[period]}"
             elif period in MONTH_NUM:
                 mnum = MONTH_NUM[period]
-                nxt = datetime(int(year) + (mnum == 12), (mnum % 12) + 1, 1)
-                dates[key] = (nxt - timedelta(days=1)).date().isoformat()
+                dates[key] = month_end(te_year(desc, mnum), mnum)
             value, problem = parse_number(str(round(value, 4)), key)
             if problem:
                 log(f"    te {key}: {problem}")
@@ -910,14 +1189,7 @@ def src_te_bond10():
     """
     out, dates = {}, {}
     try:
-        html = get("https://tradingeconomics.com/kenya/government-bond-yield").text
-        desc = ""
-        for m in re.finditer(r'<meta[^>]+name=["\']description["\'][^>]*'
-                             r'content=["\']([^"\']+)', html):
-            desc = m.group(1)
-            break
-        if not desc:
-            raise RuntimeError("no description on the page")
+        desc = te_description("government-bond-yield")
         mm = re.search(r"Kenya 10Y Bond Yield (?:eased|rose|increased|decreased|"
                        r"fell|climbed|dropped|held steady|was steady|"
                        r"remained steady|closed)\s+(?:to|at)?\s*([\d.]+)%\s+on\s+"
@@ -995,7 +1267,7 @@ SHEET_TAB = os.environ.get("KP_SHEET_TAB", "").strip()   # optional gid
 # ladder silently, which is worse than a missing one.
 PLAUSIBLE = {
     "npl": (0, 60), "pmi": (20, 80),
-    "lending": (0, 40),
+    "lending": (0, 40), "cbr": (0, 40), "kesonia": (0, 40), "inflation": (-5, 60),
     "cab": (-30, 20), "gdp": (-20, 25), "debt": (0, 100), "debt_gdp": (0, 250),
     "tbill": (0, 40), "tbill182": (0, 40), "tbill364": (0, 40),
     "bond10": (0, 40), "infra": (0, 40), "mmf_top": (0, 40), "mmf_avg": (0, 40),
@@ -1180,6 +1452,11 @@ def apply_fallbacks(values, prov, fresh, spine):
         if typed_ok:
             continue
         year = max(series)
+        # Old beats older: a late reading keeps its place, flagged, unless the
+        # annual figure is actually newer.
+        if values.get(key) is not None and (
+                f["asOf"] > f"{year}-12-31" if f.get("asOf") else prov.get(key) == "carried"):
+            continue
         v = series[year]
         values[key] = round(v, 3)
         prov[key] = "worldbank"
@@ -1220,17 +1497,25 @@ def reconcile(by_source):
 
 
 def load_state():
+    state = {}
     if os.path.exists(STATE):
         try:
-            return json.load(open(STATE))
+            with open(STATE) as f:
+                state = json.load(f)
         except (OSError, ValueError) as e:
             log(f"  state file unreadable, starting fresh: {e}")
-    return {"lastGood": {}, "seenAt": {}}
+    if not isinstance(state, dict):
+        state = {}
+    for k in ("lastGood", "seenAt", "asOf", "from", "alerted", "teSince"):
+        if not isinstance(state.get(k), dict):
+            state[k] = {}
+    return state
 
 
-# CBK is the only source for the first and the best for the second, and its
-# firewall refuses the VM. Both may be typed while that lasts.
-STANDINS = ("kesonia", "tbill")
+# Figures a live source normally supplies. Typed, they only fill a gap, and age
+# from their published date instead of counting as seen today on every run.
+STANDINS = ("kesonia", "tbill", "cbr", "discount", "inflation", "lending",
+            "savings", "deposit")
 
 
 def take_standins(man_vals, man_dates):
@@ -1240,49 +1525,71 @@ def take_standins(man_vals, man_dates):
     today on every run, and never go stale however old they got. One with no
     usable date, or a future one, is refused for the same reason.
     """
-    today = datetime.now(timezone.utc).date()
     out = {}
     for k in STANDINS:
         v, d = man_vals.pop(k, None), man_dates.pop(k, None)
         if v is None:
             continue
-        try:
-            when = datetime.fromisoformat(str(d)[:10]).date()
-        except ValueError:
-            when = None
-        if when is None or when > today:
+        when = past_date(d)
+        if not when:
             log(f"    typed {k} ignored: it needs a past asOf date, got {d!r}")
             continue
-        out[k] = (v, when.isoformat())
+        out[k] = (v, when)
     return out
 
 
-def carry_forward(values, prov, state, standins=None):
+def release_limit(ind, freq):
+    """Days after a period ends before its figure is late: the release cycle,
+    never less than the plain frequency."""
+    return max(STALE_DAYS.get(freq, 60), BACKUP_DAYS.get(ind, MANUAL_CADENCE.get(ind, 0)))
+
+
+def carry_forward(values, prov, state, standins=None, fresh=None):
     """A source going down must never blank an indicator. Carry the last good
     reading and label its age. A gap in a chart is a lie.
 
-    A typed stand-in replaces the carried reading only when it is at least as
-    recent, and is aged from the day it was published."""
+    Age runs from the day a figure was published wherever that is known, not
+    from the day it was last fetched: October's lending rate does not become
+    new because a page repeated it in February. A typed stand-in replaces the
+    carried reading only when it is at least as recent."""
     today = datetime.now(timezone.utc).date()
     carried = []
-    standins = standins or {}
+    standins, fresh = standins or {}, fresh or {}
+    state.setdefault("from", {})
+    published = state.setdefault("asOf", {})
     for ind, (label, group, unit, direction, freq) in REGISTER.items():
+        when = past_date(fresh.get(ind, {}).get("asOf"))
+        # When the best source is away for a day, the next one may only have an
+        # older figure. The newer one we already hold stands. CBK is taken at
+        # its word, and a typed figure may correct an earlier typed one.
+        if (values.get(ind) is not None and when and (published.get(ind) or "") > when
+                and prov.get(ind) not in ("cbk", "cbkbills")
+                and not (prov.get(ind) == "manual" and state["from"].get(ind) == "manual")):
+            values.pop(ind)
         if values.get(ind) is not None:
             state["lastGood"][ind] = values[ind]
             state["seenAt"][ind] = today.isoformat()
+            state["from"][ind] = prov.get(ind)
+            published[ind] = when
             continue
         source = "carried"
-        if ind in standins and standins[ind][1] >= (state["seenAt"].get(ind) or ""):
-            state["lastGood"][ind], state["seenAt"][ind] = standins[ind]
-            source = "manual"
+        if ind in standins and standins[ind][1] >= (published.get(ind) or state["seenAt"].get(ind) or ""):
+            state["lastGood"][ind], published[ind] = standins[ind]
+            state["seenAt"][ind] = published[ind]
+            state["from"][ind] = source = "manual"
         lg = state["lastGood"].get(ind)
         if lg is None:
             continue
-        seen = state["seenAt"].get(ind)
-        age = (today - datetime.fromisoformat(seen).date()).days if seen else 999
+        known = published.get(ind)
+        since = known or state["seenAt"].get(ind)
+        age = (today - datetime.fromisoformat(since).date()).days if since else 999
+        # A period's figure is already weeks old when it comes out, so a
+        # published date is held to the release cycle, a fetch date to the
+        # plain frequency.
+        limit = release_limit(ind, freq) if known else STALE_DAYS.get(freq, 60)
         values[ind], prov[ind] = lg, source
-        carried.append({"id": ind, "label": label, "ageDays": age,
-                        "stale": age > STALE_DAYS.get(freq, 60)})
+        carried.append({"id": ind, "label": label, "ageDays": age, "asOf": known,
+                        "stale": age > limit})
     return carried
 
 
@@ -1960,6 +2267,93 @@ def remind():
     return len(overdue) + len(undated)
 
 
+# How long a second publisher's figure may stand before it is overdue: the
+# release cycle plus its lag. Lending runs two months behind.
+BACKUP_DAYS = {"kesonia": 7, "cbr": 7, "inflation": 45, "lending": 100,
+               "tbill": 17, "tbill182": 17, "tbill364": 17,
+               "mmf_top": 25, "mmf_avg": 25, "npl": 110, "cab": 110}
+
+
+def winner(by_source, key):
+    """The source reconcile() will take this figure from."""
+    return next((s for s in PRECEDENCE.get(key, [])
+                 if isinstance(by_source.get(s, {}).get(key), (int, float))), None)
+
+
+def overdue_ids(prov, fresh):
+    """Figures still being published to us, but past their own release cycle.
+    carry_forward() cannot see these: the source answered."""
+    return sorted(k for k, f in fresh.items()
+                  if f.get("stale") and k in REGISTER and prov.get(k) in ("te", "cytonn", "manual"))
+
+
+def settle_typed(by_source, man_vals, man_dates, state):
+    """Decide, by published date, which readings stand before reconcile() ranks
+    them. Used by the real run and by --sources, so the two cannot disagree.
+    Returns the typed stand-ins, which carry_forward() uses to fill gaps."""
+    for k, d in list(man_dates.items()):
+        if past_date(d):
+            man_dates[k] = past_date(d)
+        elif k in man_vals:
+            log(f"    typed {k}: asOf {d!r} is not a past date, treated as undated")
+            man_dates.pop(k)
+
+    # The IMF only answers on the weekly run; carry_forward() holds it between.
+    typed = manual_freshness(man_dates)
+    for k in ("cab", "debt_gdp"):
+        if k in man_vals and typed[k]["ageDays"] is not None and typed[k]["stale"]:
+            log(f"    typed {k} is {typed[k]['why']}: using the automatic figure instead")
+            man_vals.pop(k)
+            man_dates.pop(k)
+
+    standins = take_standins(man_vals, man_dates)
+    bills = ("tbill", "tbill182", "tbill364")
+    for k in REGISTER:
+        dated = {src: by_source[f"_{src}_dates"][k] for src in ("te", "cytonn")
+                 if k in by_source.get(src, {}) and k in by_source.get(f"_{src}_dates", {})}
+        if k in bills and k in by_source.get("sbills", {}) and by_source["sbills"].get("_asof"):
+            dated["sbills"] = by_source["sbills"]["_asof"]
+        typed = standins[k][1] if k in standins else (man_dates.get(k) if k in man_vals else None)
+        # The policy rate comes with no date, so its value counts from the day
+        # it first appeared, and a rate typed after that day wins until it moves.
+        undated = k == "cbr" and "cbr" in by_source.get("te", {})
+        if undated:
+            now, was = by_source["te"][k], state["teSince"].get(k)
+            if not (isinstance(was, list) and len(was) == 2 and was[0] == now):
+                state["teSince"][k] = was = [now, datetime.now(timezone.utc).date().isoformat()]
+            dated["te"] = was[1]
+        if not dated:
+            continue
+        newest = max(dated.values())
+        if typed and (typed > newest if undated else typed >= newest):
+            for src in dated:
+                by_source[src].pop(k)
+            if k in standins:
+                man_vals[k], man_dates[k] = standins.pop(k)
+        else:
+            # Serrari once served one auction for six weeks. An old auction does
+            # not outrank a newer one because its publisher does.
+            for src, d in dated.items():
+                if d < newest:
+                    by_source[src].pop(k)
+    return standins
+
+
+def new_or_weekly(state, name, ids, weekly):
+    """Say a standing problem when it appears and once a week after that. The
+    same line every evening is a line nobody reads, and so is one that comes
+    and goes with a source that answers every other day."""
+    today = datetime.now(timezone.utc).date()
+    said = state["alerted"].get(name)
+    said = {k: d for k, d in (said if isinstance(said, dict) else {}).items()
+            if past_date(d) and (today - datetime.fromisoformat(d).date()).days <= 7}
+    speak = bool(ids) and (weekly or any(k not in said for k in ids))
+    if speak:
+        said.update({k: today.isoformat() for k in ids})
+    state["alerted"][name] = said
+    return speak
+
+
 def freshness(by_source, man_dates):
     """How old each reading really is.
 
@@ -1994,27 +2388,33 @@ def freshness(by_source, man_dates):
         for _src in PRECEDENCE.get(_k, []):
             if not isinstance(by_source.get(_src, {}).get(_k), (int, float)):
                 continue
-            _auc = by_source.get(_src, {}).get("_asof")
+            _auc = (by_source.get(_src, {}).get("_asof")
+                    or (by_source.get("_cytonn_dates", {}).get(_k) if _src == "cytonn" else None))
             if not _auc:
                 # This source has the rate but publishes no date for it - the
                 # homepage prints a bare number. Say nothing rather than
-                # inventing a date; --sources shows the blank.
+                # inventing a date, or lending it a typed figure's.
+                if _src != "manual":
+                    fresh.pop(_k, None)
                 break
             _age = (datetime.now(timezone.utc).date()
                     - datetime.fromisoformat(_auc).date()).days
             fresh[_k] = {"asOf": _auc, "ageDays": _age,
-                         "stale": _age > MANUAL_CADENCE.get(_k, 45),
+                         "stale": _age > BACKUP_DAYS[_k],
                          "why": f"last auction ({_src})"}
             break
     # Trading Economics reports the period it belongs to, so use that date
     # rather than today: a July PMI is a July reading whenever it was fetched.
-    for _k, _d in by_source.get("_te_dates", {}).items():
-        if isinstance(by_source.get("te", {}).get(_k), (int, float)):
+    # Only where that source is the one the reconciler will use.
+    for _src in ("te", "cytonn"):
+        for _k, _d in by_source.get(f"_{_src}_dates", {}).items():
+            if winner(by_source, _k) != _src:
+                continue
             _age = (datetime.now(timezone.utc).date()
                     - datetime.fromisoformat(_d).date()).days
             fresh[_k] = {"asOf": _d, "ageDays": _age,
-                         "stale": _age > MANUAL_CADENCE.get(_k, 60),
-                         "why": "fetched live"}
+                         "stale": _age > BACKUP_DAYS.get(_k, MANUAL_CADENCE.get(_k, 60)),
+                         "why": f"published figure ({_src})"}
     # NSE prints its own "Statistics as of" date on every pull - the trading
     # day the index closed on, not the day the page happened to be fetched.
     # Without this the five NSE rows never carried a real date at all, which
@@ -2135,8 +2535,9 @@ def source_health(by_source):
     source being down."""
     named = [n for n in by_source if not n.startswith("_") and n != "manual"]
     live = [n for n in named
-            if any(not k.startswith("_") and isinstance(v, (int, float))
-                   for k, v in by_source[n].items())]
+            if not by_source[n].get("_cached")
+            and any(not k.startswith("_") and isinstance(v, (int, float))
+                    for k, v in by_source[n].items())]
     dead = [n for n in named if n not in live]
     return live, dead
 
@@ -2156,6 +2557,7 @@ def sources_report():
     man_vals.update(sheet_vals)
     man_dates.update(sheet_dates)
     man_dates.update(by_source.get("serrari", {}).get("_asOf", {}))
+    standins = settle_typed(by_source, man_vals, man_dates, load_state())
     by_source["manual"] = man_vals
     fresh = freshness(by_source, man_dates)
 
@@ -2171,6 +2573,12 @@ def sources_report():
         print(f"  {name:12} {len(got):>6}  {keys or '(none)'}{flag}")
 
     values, prov, _ = reconcile(by_source)
+    for k, (v, d) in standins.items():
+        if k not in values:
+            values[k], prov[k] = v, "manual"
+            age = (datetime.now(timezone.utc).date() - datetime.fromisoformat(d).date()).days
+            fresh[k] = {"asOf": d, "ageDays": age, "why": "typed stand-in",
+                        "stale": age > release_limit(k, REGISTER[k][4])}
     live, dead = source_health(by_source)
     live, dead = sorted(live), sorted(dead)
     print(f"\n  connection: {len(live)} of {len(live) + len(dead)} live sources answered"
@@ -2274,6 +2682,7 @@ def health_report():
         ("Serrari MMF table", "https://serrarigroup.com/ke/mmf", False),
         ("Trading Economics", "https://tradingeconomics.com/kenya/manufacturing-pmi", False),
         ("Trading Economics bonds", "https://tradingeconomics.com/kenya/government-bond-yield", False),
+        ("Cytonn weekly", CYTONN_INDEX, False),
         ("Serrari bonds", "https://serrarigroup.com/ke/bonds", False),
         ("CBK T-bills", CBK_BILLS, False),
         ("Serrari bills", "https://serrarigroup.com/ke/tbills", False),
@@ -2348,9 +2757,10 @@ def already_sent_today(text, state, asof):
 def notify(text):
     """HTML parse mode for the bold section labels in briefing(); Telegram
     rejects the whole message on malformed markup, so a bad send falls back
-    to plain text once rather than losing the alert outright."""
+    to plain text once rather than losing the alert outright. Returns False
+    only when a send was tried and Telegram did not take it."""
     if DRY or not (TG_TOKEN and TG_CHAT):
-        log("  telegram skipped"); return
+        log("  telegram skipped"); return True
     url = f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage"
     try:
         r = requests.post(url, json={"chat_id": TG_CHAT, "text": text,
@@ -2360,11 +2770,15 @@ def notify(text):
             plain = re.sub(r"<[^>]+>", "", text)
             r = requests.post(url, json={"chat_id": TG_CHAT, "text": plain,
                                           "disable_web_page_preview": True}, timeout=15)
-            log(f"  telegram sent (plain text, HTML rejected: {r.status_code})")
-        else:
-            log("  telegram sent")
+            log("  telegram: HTML rejected, sent as plain text")
+        if r.status_code >= 300:
+            log(f"  telegram refused: HTTP {r.status_code}")
+            return False
+        log("  telegram sent")
+        return True
     except Exception as e:
         log(f"  telegram FAILED: {_redact(e)}")
+        return False
 
 
 # ===========================================================================
@@ -2386,8 +2800,10 @@ def gather():
     by_source["sbills"] = src_serrari_bills()
     te_vals, te_dates = src_te()
     bond10_val, bond10_date = src_te_bond10()
-    by_source["te"] = {**te_vals, **bond10_val}
-    by_source["_te_dates"] = {**te_dates, **bond10_date}
+    rate_vals, rate_dates = src_te_rates()
+    by_source["te"] = {**te_vals, **bond10_val, **rate_vals}
+    by_source["_te_dates"] = {**te_dates, **bond10_date, **rate_dates}
+    by_source["cytonn"], by_source["_cytonn_dates"] = src_cytonn()
     if "kes_usd" not in by_source["cbk"]:
         by_source["fx"] = src_fx()
 
@@ -2435,19 +2851,17 @@ def main():
     man_vals.update(sheet_vals)
     man_dates.update(sheet_dates)
     man_dates.update(by_source.get("serrari", {}).get("_asOf", {}))
-    standins = take_standins(man_vals, man_dates)
+    state = load_state()
+    standins = settle_typed(by_source, man_vals, man_dates, state)
     by_source["manual"] = man_vals
     fresh = freshness(by_source, man_dates)
 
     values, prov, disagree = reconcile(by_source)
-    state = load_state()
-    carried = carry_forward(values, prov, state, standins)
+    carried = carry_forward(values, prov, state, standins, fresh)
     for c in carried:
-        # Date the reading in the app. "stale" stays off here because the
-        # carried alert already names it, and naming it twice is noise.
-        if prov[c["id"]] == "manual":
-            fresh[c["id"]] = {"asOf": standins[c["id"]][1], "ageDays": c["ageDays"],
-                              "stale": False, "why": "typed stand-in"}
+        if c["asOf"]:
+            fresh[c["id"]] = {"asOf": c["asOf"], "ageDays": c["ageDays"],
+                              "stale": c["stale"], "why": "carried forward"}
     hist = read_log()
     fallbacks = apply_fallbacks(values, prov, fresh, spine) if spine else []
     if fallbacks:
@@ -2547,6 +2961,7 @@ def main():
         f"breaks · {payload['runSeconds']}s")
 
     alerts = []
+    said = json.loads(json.dumps({k: state.get(k) for k in ("alerted", "lastNotify")}))
     if not live_sources:
         # The watchdog below only fires after 8 days of identical readings, which
         # is fine for one quiet publisher but far too slow for the box itself
@@ -2556,25 +2971,32 @@ def main():
                       f"0 answered). Likely DNS or outbound network on the VM, not "
                       f"a publisher going quiet - run --health to see which calls fail "
                       f"and why.")
-    if sheet_problems:
+    if new_or_weekly(state, "sheet", sheet_problems, not FAST):
         # Free text someone typed into a cell, not a label this file wrote -
         # the one thing in this message that has to be escaped, since HTML
         # parse mode drops the whole alert on an unescaped "<" or "&".
         alerts.append("Problems in the input sheet: "
                       + "; ".join(_esc(p) for p in sheet_problems))
-    if frozen:
+    if new_or_weekly(state, "frozen", ["all"] if frozen else [], not FAST):
         alerts.append(f"⚠ Readings have not changed in {frozen} days. The collector may "
                       f"have stopped, or a source has gone quiet.")
-    stale = [r for r in ladder if r.get("stale")]
-    if stale:
-        alerts.append("Rates needing a refresh in manual.json: " +
-                      ", ".join(r["label"] for r in stale))
-    stale_line = stale_alert_line(signals)
-    if stale_line:
-        alerts.append(stale_line)
-    fb_line = fallback_alert_line(fallbacks)
-    if fb_line:
-        alerts.append(fb_line)
+    # Each late figure is named once, in the line that says why it is late.
+    quiet = [x for x in signals if x.get("stale")]
+    named = {x["id"] for x in quiet}
+    stale = [r for r in ladder if r.get("stale") and r["id"] not in named]
+    named |= {r["id"] for r in stale}
+    overdue = [k for k in overdue_ids(prov, fresh) if k not in named]
+    if new_or_weekly(state, "late", named | set(overdue), not FAST):
+        if stale:
+            alerts.append("Rates past their release date, every source tried: " +
+                          ", ".join(r["label"] for r in stale))
+        if quiet:
+            alerts.append(stale_alert_line(quiet))
+        if overdue:
+            alerts.append("Published, but overdue a new release: " +
+                          ", ".join(REGISTER[k][0] for k in overdue))
+    if new_or_weekly(state, "fallback", [f["id"] for f in fallbacks], not FAST):
+        alerts.append(fallback_alert_line(fallbacks))
     if alerts:
         text = "\n".join(alerts) + "\n\n" + payload["briefing"]
     elif not FAST or any(s["anomaly"] for s in signals):
@@ -2585,8 +3007,9 @@ def main():
     if text is not None:
         if already_sent_today(text, state, asof):
             log("  telegram skipped: identical to a message already sent today")
-        else:
-            notify(text)
+        elif not notify(text):
+            # Not delivered, so not said: the next run says it again.
+            state.update(said)
 
     _atomic_write_json(STATE, state, mode=0o600)
 
