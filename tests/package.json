@@ -2,10 +2,10 @@
   "name": "kenya-pulse-tests",
   "private": true,
   "devDependencies": {
-    "@babel/core": "^7.29.17",
-    "@babel/preset-env": "^7.29.17",
+    "@babel/core": "^7.29.21",
+    "@babel/preset-env": "^7.29.20",
     "@babel/preset-react": "^7.29.17",
-    "playwright": "^1.65.2",
+    "playwright": "^1.66.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-test-renderer": "^18.3.1"
