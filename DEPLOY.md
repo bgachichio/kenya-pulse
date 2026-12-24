@@ -12,6 +12,13 @@ the Lenovo. About twenty minutes. Each step ends with **You should see**.
 
 ---
 
+> **The VM has run Part D since 24 December 2026, and updates itself.** To change
+> the collector or the push API: push to `main`, and the VM installs it within
+> about 80 minutes, once every test passes. Do not use A1, A6,
+> A7, C1 to C5, C7 or C8 on it: they write to the old folder and crontab, which
+> run again only after a `rollback`, and A6 or C5 would send everything twice.
+> They stay here for that, and for building a new VM. Everything else applies.
+
 ## 0 · Every session starts here
 
 `$V`, `$K`, `$SRC` and the `kp` helper are shell state, not settings. They live
@@ -39,7 +46,7 @@ echo "V=$V"; echo "SRC=$SRC"; ssh $K $V "echo reachable"
 
 **You should see** the two values, then `reachable`.
 
-`kp <flags>` runs the collector exactly as cron does, so a command that works
+`kp <flags>` runs the collector exactly as the schedule does, so a command that works
 here works on the schedule: `kp --sources`, `kp --health`, `kp --dry`.
 
 ### Tired of typing that

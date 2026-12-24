@@ -39,7 +39,7 @@ standing still in cash costs against it.
 ## Architecture
 
 ```
-     cron: a fast pass daily, the full sweep weekly
+   timers: a fast pass daily, the full sweep weekly
                   │
                   ▼
    CBK ──▶┌──────────────────────┐
