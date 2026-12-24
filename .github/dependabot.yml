@@ -1,8 +1,7 @@
 # Weekly, grouped dependency updates. Minor and patch releases arrive as one pull request per ecosystem on Monday 06:00
 # Nairobi; majors arrive one at a time; security updates always arrive on their own, at once. A new release waits 3 days
 # before Dependabot proposes it (cooldown), so a bad release is usually pulled before it reaches here.
-# Merging a Python pull request changes the pins in this repo only; the VM's venv is updated by hand (see the vault's
-# aiOS/Systems/vmwatch/UPDATES.md): snapshot, tests, pip install -r, restart.
+# Merging a Python pull request reaches the VM: once CI passes on main, the VM installs that release by itself (DEPLOY.md, Part D).
 version: 2
 updates:
   - package-ecosystem: pip
