@@ -33,7 +33,9 @@ preflight() {
   health >/dev/null || die "the push service is not healthy now; fix that first"
   local mem; mem=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)
   [ "$mem" -ge 500 ] || die "only $mem MB of memory available, want 500"
-  [ "$(df -Pm /opt | awk 'NR==2 {print $4}')" -ge 1500 ] || die "under 1.5 GB of disk free"
+  install -d -m 755 "${OPT%/*}"   # a minimal Debian image has no /opt
+  local disk; disk=$(df -Pm "${OPT%/*}" | awk 'NR==2 {print $4}')
+  [ "${disk:-0}" -ge 1500 ] || die "only ${disk:-unknown} MB of disk free, want 1500"
   local n; n=$(crontab -u kpulse -l 2>/dev/null | grep -v '^#' | grep -cE "$OURS") || true
   [ "$n" = 4 ] || die "expected 4 Kenya Pulse cron lines for kpulse, found $n: check 'crontab -u kpulse -l' first"
   say "preflight ok: $mem MB available, 4 cron lines, push service healthy"

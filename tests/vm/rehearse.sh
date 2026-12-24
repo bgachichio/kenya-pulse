@@ -33,6 +33,7 @@ echo '{"https://fcm.googleapis.com/a":{"subscription":{"endpoint":"https://fcm.g
 echo '{"generated":"old"}' > $D/public/data.json; touch -d '1 day ago' $D/public/data.json
 echo '{"lastGood":{"inflation":7.6,"cbr":8.75,"deposit":6.94},"seenAt":{"inflation":"2026-12-03","cbr":"2026-12-03","deposit":"2026-12-03"}}' > $D/state.json
 echo '{"debt_gdp":{"value":68.5,"asOf":"2026-09-30"}}' > $D/manual.json
+rmdir /opt   # the VM has none
 chown -R kpulse:kpulse $D; chmod 600 $D/push-subscriptions.json
 cat > /etc/systemd/system/kenya-pulse-push.service <<U
 [Service]
